@@ -2837,7 +2837,7 @@ Here is my file:</textarea>
 firebase.initializeApp({apiKey:"AIzaSyAIlselZbtltdX9nDWIUF53SJbJFdlL0f4",authDomain:"examflow-195df.firebaseapp.com",projectId:"examflow-195df",storageBucket:"examflow-195df.firebasestorage.app",messagingSenderId:"21247533181",appId:"1:21247533181:web:233357cb482709b272d114"});
 // v49.5: Firebase App Check — proves requests come from this page in a real browser (reCAPTCHA v3, invisible).
 // Empty = off. Set with: node tools/set-appcheck.js <reCAPTCHA v3 site key>  (docs/SECURITY-v48.md → v49.5)
-const EF_APPCHECK_SITE_KEY='', EF_APPCHECK_PROVIDER='v3'; // 'v3' (reCAPTCHA v3 key) or 'enterprise' (reCAPTCHA Enterprise key)
+const EF_APPCHECK_SITE_KEY='6Ldw8U0uAAAAAFBopZ9qua9Jw7EAXBPUNuANa3pt', EF_APPCHECK_PROVIDER='enterprise'; // 'v3' (reCAPTCHA v3 key) or 'enterprise' (reCAPTCHA Enterprise key)
 let _efAC=null;
 try{if(EF_APPCHECK_SITE_KEY&&!window.EF_INST&&firebase.appCheck){const P=EF_APPCHECK_PROVIDER==='enterprise'?firebase.appCheck.ReCaptchaEnterpriseProvider:firebase.appCheck.ReCaptchaV3Provider;
   firebase.appCheck().activate(new P(EF_APPCHECK_SITE_KEY),true);_efAC=firebase.appCheck();}}catch(e){console.warn('App Check',e&&e.message);}
