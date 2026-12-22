@@ -36,7 +36,20 @@ const FEATURES = [
   { key: 'exam.deviceSwitch', name: 'Switch device during an exam', group: 'Integrity', default: true, killable: true,
     description: 'Students carrying on from another device with a code and password.', enforce: { cloud: 'app', institution: 'app' } },
   { key: 'feedback.form', name: 'Feedback form', group: 'Platform', default: true, killable: true,
-    description: 'The in-app feedback form that reaches the Admin Monitor.', enforce: { cloud: 'rules', institution: 'app' } }
+    description: 'The in-app feedback form that reaches the Admin Monitor.', enforce: { cloud: 'rules', institution: 'app' } },
+  // v49
+  { key: 'exam.reliableSave', name: 'Reliable saving', group: 'Exams', default: true, killable: true,
+    description: 'Answers are kept on the student\'s device first and sent with automatic retries, so a weak connection never loses work.', enforce: { cloud: 'app', institution: 'app' } },
+  { key: 'exam.liveControl', name: 'Live announcements and extra time', group: 'Exams', default: true, killable: true,
+    description: 'Teachers send a message to every student taking an exam, or give the whole class extra minutes.', enforce: { cloud: 'app', institution: 'app' } },
+  { key: 'exam.waitingRoom', name: 'Waiting room', group: 'Exams', default: true, killable: true,
+    description: 'Students who arrive early see a countdown; starts are spread over a few seconds so a whole class doesn\'t hit the server at once.', enforce: { cloud: 'app', institution: 'app' } },
+  { key: 'exam.lightSave', name: 'Light saving for large exams', group: 'Exams', default: true, killable: true,
+    description: 'Answers stay on the student\'s device and are sent to the server every 15 seconds (and on submit) instead of every few seconds: about 5 times less load, so far more students fit on the same server.', enforce: { cloud: 'app', institution: 'app' } },
+  { key: 'exam.fastPaper', name: 'Fast paper loading', group: 'Exams', default: true, killable: true,
+    description: 'The question paper (never the answer key) is served from the CDN close to students, so a whole class opening it at once costs almost nothing.', enforce: { cloud: 'app', institution: 'app' } },
+  { key: 'results.integrity', name: 'Integrity report', group: 'Integrity', default: true, killable: true,
+    description: 'An integrity score per student and a check for pairs of students with suspiciously similar answers. Runs in the teacher\'s browser; no AI service.', enforce: { cloud: 'app', institution: 'app' } }
 ];
 const BY_KEY = Object.fromEntries(FEATURES.map(f => [f.key, f]));
 
@@ -54,7 +67,8 @@ function effective(cfg, ctx) {
     if (kill[k] && f.killable) { out[k] = { on: false, source: 'kill switch' }; continue; }
     if (ctx && ctx.kind === 'institution') {
       const ov = ctx.overrides && ctx.overrides[k];
-      const inPkg = !ctx.entitled || ctx.entitled[k] === true;
+      // a feature added after the package was made (not in its list at all) follows its default
+      const inPkg = !ctx.entitled || ctx.entitled[k] === true || (ctx.entitled[k] === undefined && f.default);
       if (!inPkg && !(ov && ov.on && ov.exception)) { out[k] = { on: false, source: 'not in package' }; continue; }
       if (ov && typeof ov.on === 'boolean') { out[k] = { on: ov.on, source: ov.exception && !inPkg ? 'approved exception' : 'institution override' }; continue; }
       out[k] = { on: def, source: 'global default' }; continue;

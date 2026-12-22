@@ -171,6 +171,24 @@ class DB {
     try { const r = fn(); this.depth--; this._commit(); return r; }
     catch (e) { this.depth = 0; try { this._rollback(); } catch (_) {} throw e; }
   }
+  /** v49.1: a rate limit shared by all web processes (WORKERS > 1): fixed window, stored in the internal _limits collection. */
+  sharedHit(key, max, windowMs) {
+    const id = require('node:crypto').createHash('sha256').update(String(key)).digest('hex').slice(0, 40), now = Date.now();
+    return this.tx(() => {
+      let e = this.getDoc('_limits', id);
+      if (!e || now - e.t > windowMs) e = { t: now, n: 0, exp: now + windowMs };
+      e.n++; this.putDoc('_limits', id, e);
+      return e.n <= max;
+    });
+  }
+  /** v49.2: delete a collection's documents last written before `before` (ms) without loading them (SQL databases). */
+  deleteOlder(col, before) {
+    if (this.docstore) {                                       // document stores: one by one, in pages
+      let n = 0; for (const d of this.query(col, [], 5000)) if (!(Number(d.data.t || d.data.exp || 0) >= before)) { this.deleteDoc(col, d.id); n++; } return n;
+    }
+    return Number(this._run(placeholders(this.kind, 'DELETE FROM docs WHERE col = ? AND updated < ?'), [col, Number(before)]).changes || 0);
+  }
+  pruneLimits() { return this.deleteOlder('_limits', Date.now() - 25 * 3600000); }   // the longest window is 24 h
   // ── meta ──
   getMeta(k) { const r = this.one('meta.get', k); return r ? r.v : null; }
   setMeta(k, v) { this.run('meta.set', k, v === null ? null : String(v)); }
@@ -192,6 +210,18 @@ class DB {
   deleteDoc(col, id) {
     if (this.appidx) { if (!this.one('docs.get', col, id)) return false; this.run('docs.delete', col, id); return true; } // their drivers do not report row counts
     return this.run('docs.delete', col, id).changes > 0;
+  }
+  /** v49.1: can this database answer "what changed since" cheaply? (SQL databases whose queries db-sql builds directly) */
+  get canDelta() { return ['sqlite', 'postgres', 'mysql'].includes(this.kind); }
+  /** v49.1: documents matching `where` changed after `since` (ms, server clock), and how many match in all. */
+  queryChanged(col, where, since) {
+    if (!this.canDelta) return null;
+    const q = docsQuery(this.kind, col, where, 0, since);
+    const docs = this._all(q.sql.replace('SELECT id, data FROM docs', 'SELECT id, data, created FROM docs'), q.args).map(r => ({ id: r.id, data: JSON.parse(r.data), created: Number(r.created ?? r.CREATED ?? 0) }));
+    const c = docsQuery(this.kind, col, where, 0);
+    const csql = c.sql.replace('SELECT id, data FROM docs', 'SELECT COUNT(*) AS n FROM docs').replace(/ ORDER BY [^?]*$/, '');
+    const row = this._all(csql, c.args)[0] || {};
+    return { docs, total: Number(row.n ?? row.N ?? 0) };
   }
   query(col, where, limit) {
     if (this.docstore) return this.remote.call('query', null, { col, where, limit }).rows.map(r => ({ id: r.id, data: JSON.parse(r.data) }));

@@ -46,9 +46,10 @@ function firebasePlatform(app) {
         createdAt: x.createdAt || null, startTime: x.startTime || null, endTime: x.endTime || null, trashed: !!x._trashed, draft: !!x._draft, reopened: !!x.reopened, camOn: !!(x.camMon && x.camMon.on) }; });
     },
     async sessions() {
-      const s = await db.collection('sessions').select('examToken', 'name', 'studentId', 'submitted', 'startedAt', 'submittedAt', 'score', 'totalMarks', 'violations').get();
+      // v48: bounded, so a very large platform can't make one Admin Monitor page read millions of documents.
+      const s = await db.collection('sessions').select('examToken', 'name', 'studentId', 'submitted', 'startedAt', 'submittedAt', 'score', 'totalMarks', 'violations', 'lastSeen').limit(Number(process.env.ADMIN_MAX_ATTEMPTS || 20000)).get();
       return s.docs.map(d => { const x = d.data(); return { id: d.id, examToken: x.examToken || null, name: x.name || '', studentId: x.studentId || '', submitted: x.submitted === true,
-        startedAt: x.startedAt || null, submittedAt: x.submittedAt || null, score: x.score ?? null, totalMarks: x.totalMarks ?? null, flags: Array.isArray(x.violations) ? x.violations.length : 0 }; });
+        startedAt: x.startedAt || null, submittedAt: x.submittedAt || null, lastSeen: x.lastSeen || null, score: x.score ?? null, totalMarks: x.totalMarks ?? null, flags: Array.isArray(x.violations) ? x.violations.length : 0 }; });
     },
     async feedback() { const s = await db.collection('feedback').get(); return s.docs.map(d => ({ id: d.id, ...d.data() })); },
     async deleteExam(token) { await db.collection('exams').doc(token).delete(); },

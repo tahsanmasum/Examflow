@@ -36,8 +36,10 @@ function passwordProblem(pw) {
 
 /** A tiny fixed-window rate limiter kept in memory. */
 class Limiter {
-  constructor(max, windowMs) { this.max = max; this.windowMs = windowMs; this.m = new Map(); }
+  constructor(max, windowMs, db, name) { this.max = max; this.windowMs = windowMs; this.m = new Map(); this.db = db; this.name = name; }
   hit(key) {
+    // v49.1: with several web processes the count lives in the database, so it can't be split between them
+    if (this.db && this.db.shared) { try { return this.db.sharedHit(this.name + ':' + key, this.max, this.windowMs); } catch (e) { /* fall back to this process's count */ } }
     const now = Date.now(); let e = this.m.get(key);
     if (!e || now - e.t > this.windowMs) { e = { t: now, n: 0 }; this.m.set(key, e); }
     e.n++; if (this.m.size > 10000) this.m.clear();
@@ -48,8 +50,8 @@ class Limiter {
 class Auth {
   constructor({ db, config, fetchImpl }) {
     this.db = db; this.config = config; this.fetch = fetchImpl || globalThis.fetch;
-    this.loginLimit = new Limiter(10, 15 * 60 * 1000);   // per email
-    this.ipLimit = new Limiter(60, 15 * 60 * 1000);      // per address
+    this.loginLimit = new Limiter(10, 15 * 60 * 1000, db, 'login');   // per email
+    this.ipLimit = new Limiter(60, 15 * 60 * 1000, db, 'loginip');    // per address
     this.oidcMeta = null; this.jwks = null; this.jwksAt = 0;
   }
   // ── login sessions (cookie) ──
@@ -167,7 +169,7 @@ class Auth {
     if (!(claims.exp > now - 60)) throw new Error('The ID token has expired.');
     if (claims.nonce !== nonce) throw new Error('The ID token nonce does not match.');
     if (!claims.email) throw new Error('The identity provider did not share an email address.');
-    if (claims.email_verified === false || claims.email_verified === 'false') throw new Error('The email address is not verified by the identity provider.');
+    if (claims.email_verified === false || String(claims.email_verified).trim().toLowerCase() === 'false') throw new Error('The email address is not verified by the identity provider.');
     const email = normEmail(claims.email);
     const dom = email.split('@')[1];
     if (this.config.oidc.allowedDomains.length && !this.config.oidc.allowedDomains.includes(dom)) throw new Error('Accounts from ' + dom + ' can\'t sign in here.');

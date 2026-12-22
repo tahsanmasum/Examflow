@@ -71,7 +71,8 @@ const methods = {
   async x_users_get(admin, b) {
     const uid = String(b.uid || '');
     if (uid.startsWith('inst:')) {
-      const [, instId, teacherId] = uid.split(':');
+      const parts = uid.split(':'); if (parts.length !== 3 || !parts[1] || !parts[2]) bad('Not found.', 404, 'not_found'); // v48: exactly inst:<institution>:<teacher>
+      const [, instId, teacherId] = parts;
       const inst = await this.store.get(C.inst, instId); const al = await this.store.get(C.allow, instId);
       const t = al && (al.teachers || []).find(x => x.teacherId === teacherId); if (!inst || !t) bad('Not found.', 404, 'not_found');
       return { user: { uid, accountType: 'institution', email: t.email, name: t.name || '', teacherId, institutionId: inst.id, institutionName: inst.name, status: 'Managed by institution' },
@@ -136,6 +137,9 @@ const methods = {
     const uid = String(b.uid || '');
     const u = await this.platform.getUser(uid); if (!u) bad('User not found.', 404, 'not_found');
     if (this.owners.includes(u.email || '') && uid !== admin.uid) bad('Platform owner accounts can\'t be changed from the Admin Monitor.', 403, 'owner_locked');
+    // v48: another Admin Monitor team member's account can only be changed by someone who manages admins.
+    if (uid !== admin.uid) { const seat = u.email ? await this.store.get('cpAdmins', String(u.email).toLowerCase()) : null;
+      if (seat && seat.status === 'active') this.need(admin, 'admins.manage'); }
     const prev = await this.store.get(K.users, uid) || { uid };
     const patch = {}; const before = {};
     if (b.name !== undefined) {

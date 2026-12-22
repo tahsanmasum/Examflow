@@ -16,15 +16,32 @@ function sendJson(res, status, obj) {
   res.setHeader('x-content-type-options', 'nosniff');
   res.end(JSON.stringify(obj));
 }
-const hits = new Map();
-function limited(key, max, windowMs) {
-  const now = Date.now(); let e = hits.get(key);
-  if (!e || now - e.t > windowMs) { e = { t: now, n: 0 }; hits.set(key, e); }
-  if (hits.size > 5000) hits.clear();
-  return ++e.n > max;
+// v49.5: token buckets instead of fixed windows (see bucket.js). limited(key, max, windowMs) keeps its meaning:
+// up to `max` at once, refilled at max per windowMs. The first block of each address is reported to the
+// Admin Monitor's Security page (through setBlockSink, wired in prod.js).
+const { Buckets, blockReporter } = require('./bucket');
+const buckets = new Buckets();
+let report = blockReporter(null);
+function setBlockSink(fn) { report = blockReporter(fn); }
+// v49.5: Firebase App Check on ExamFlow's own APIs (appcheck.js). Off unless prod.js sets a gate.
+let appGate = null;
+function setAppCheck(gate) { appGate = gate; }
+async function botCheck(req, res, route, extra = {}) {
+  if (!appGate) return true;
+  const r = await appGate(req, route).catch(() => ({ ok: true }));
+  if (r.ok) return true;
+  sendJson(res, 401, { ok: false, error: 'This request did not come from the ExamFlow page. Reload the page and try again.', code: 'app_check', ...extra });
+  return false;
+}
+const ROUTES = { a: 'admin', m: 'me', p: 'reports', i: 'institution check-in', r: 'institution registration', t: 'attempt', g: 'paper', h: 'health' };
+function limited(key, max, windowMs, req) {
+  if (buckets.take(key, max, max * 1000 / windowMs)) return false;
+  const i = key.indexOf(':'); report({ ip: key.slice(i + 1), route: ROUTES[key.slice(0, i)] || key.slice(0, i), ua: req ? String(req.headers['user-agent'] || '').slice(0, 160) : '' });
+  return true;
 }
 
-const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket && req.socket.remoteAddress || '').split(',')[0].trim();
+// Vercel sets x-real-ip / x-forwarded-for itself (a client can't choose them); the socket address is the local-test fallback.
+const ipOf = req => String(req.headers['x-real-ip'] || req.headers['x-forwarded-for'] || req.socket && req.socket.remoteAddress || '').split(',')[0].trim();
 const newRequestId = () => 'req_' + require('node:crypto').randomBytes(9).toString('base64url');
 
 /** /api/admin: verifyToken(idToken) → decoded Firebase token; con(): the AdminConsole. */
@@ -35,7 +52,8 @@ function adminHandler({ con, verifyToken, warm }) {
       if (req.method === 'GET' && /[?&]warm=1\b/.test(req.url || '') && warm) { try { await warm(); } catch (e) { /* not configured yet */ } return sendJson(res, 200, { ok: true, warm: true }); }
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST.' });
       const ip = ipOf(req);
-      if (limited('a:' + ip, 300, 60000)) return sendJson(res, 429, { ok: false, error: 'Too many requests. Wait a minute.', requestId });
+      if (limited('a:' + ip, 300, 60000, req)) return sendJson(res, 429, { ok: false, error: 'Too many requests. Wait a minute.', requestId });
+      if (!(await botCheck(req, res, 'admin', { requestId }))) return;
       const h = String(req.headers.authorization || '');
       if (!h.startsWith('Bearer ')) return sendJson(res, 401, { ok: false, error: 'Sign in as an ExamFlow admin.', code: 'unauthenticated', requestId });
       const c = await con();
@@ -72,7 +90,8 @@ function meHandler({ con, verifyToken }) {
     try {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST.' });
       const ip = ipOf(req);
-      if (limited('m:' + ip, 120, 60000)) return sendJson(res, 429, { ok: false, error: 'Too many requests.' });
+      if (limited('m:' + ip, 120, 60000, req)) return sendJson(res, 429, { ok: false, error: 'Too many requests.' });
+      if (!(await botCheck(req, res, 'me'))) return;
       const h = String(req.headers.authorization || '');
       if (!h.startsWith('Bearer ')) return sendJson(res, 401, { ok: false, error: 'Sign in first.', code: 'unauthenticated' });
       let decoded; try { decoded = await verifyToken(h.slice(7)); } catch (e) { return sendJson(res, 401, { ok: false, error: 'Sign in again.', code: 'unauthenticated' }); }
@@ -92,7 +111,8 @@ function publicHandler({ con }) {
     try {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST.' });
       const ip = ipOf(req);
-      if (limited('p:' + ip, 20, 60000)) return sendJson(res, 429, { ok: false, error: 'Too many reports.' });
+      if (limited('p:' + ip, 20, 60000, req)) return sendJson(res, 429, { ok: false, error: 'Too many reports.' });
+      if (!(await botCheck(req, res, 'reports'))) return;
       const b = await readJson(req, 8_000);
       if (b.action !== 'error') return sendJson(res, 404, { ok: false, error: 'Unknown action.' });
       const s = (v, n) => typeof v === 'string' ? v.slice(0, n) : null;
@@ -107,11 +127,11 @@ function instHandler({ cp }) {
   return async (req, res) => {
     try {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST.' });
-      const ip = String(req.headers['x-forwarded-for'] || req.socket && req.socket.remoteAddress || '').split(',')[0].trim();
+      const ip = ipOf(req);
       const c = await cp(); let lim = 120; try { if (c.rateLimit) lim = await c.rateLimit(); } catch (e) { /* default */ }
-      if (limited('i:' + ip, lim, 60000)) return sendJson(res, 429, { ok: false, error: 'Too many requests. Slow down.' });
+      if (limited('i:' + ip, lim, 60000, req)) return sendJson(res, 429, { ok: false, error: 'Too many requests. Slow down.' });
       const body = await readJson(req, 200_000);
-      if (body.action === 'register' && limited('r:' + ip, 10, 15 * 60000)) return sendJson(res, 429, { ok: false, error: 'Too many registration attempts. Wait 15 minutes.' });
+      if (body.action === 'register' && limited('r:' + ip, 10, 15 * 60000, req)) return sendJson(res, 429, { ok: false, error: 'Too many registration attempts. Wait 15 minutes.' });
       const out = await (await cp()).inst(body, ip);
       return sendJson(res, 200, { ok: true, ...out });
     } catch (e) {
@@ -121,4 +141,30 @@ function instHandler({ cp }) {
     }
   };
 }
-module.exports = { adminHandler, meHandler, publicHandler, instHandler, readJson, sendJson };
+/** /api/attempt (v48): students' attempt service — grading, device switch, review, used rolls. No sign-in, except
+    'claim', which a signed-in teacher calls once to bring their pre-v48 data up to date. */
+function attemptHandler({ attempt, verifyToken }) {
+  const core = require('./attempt-core');
+  return async (req, res) => {
+    try {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST.' });
+      const ip = ipOf(req);
+      if (limited('t:' + ip, 600, 60000, req)) return sendJson(res, 429, { ok: false, error: 'Too many requests. Wait a minute.', code: 'throttled' });
+      if (!(await botCheck(req, res, 'attempt'))) return;
+      const body = await readJson(req, 20_000);
+      let uid = null;
+      if (body && body.action === 'claim') {
+        const h = String(req.headers.authorization || '');
+        if (!verifyToken || !h.startsWith('Bearer ')) return sendJson(res, 401, { ok: false, error: 'Sign in first.', code: 'unauthenticated' });
+        try { uid = (await verifyToken(h.slice(7))).uid; } catch (e) { return sendJson(res, 401, { ok: false, error: 'Sign in again.', code: 'unauthenticated' }); }
+      }
+      const out = await core.handle(await attempt(), body, { ip, uid });
+      return sendJson(res, out.status, out.body);
+    } catch (e) {
+      if (e instanceof CPError) return sendJson(res, e.status, { ok: false, error: e.message, code: e.code });
+      console.error('attempt api error', e);
+      return sendJson(res, 500, { ok: false, error: 'Server error. Your answers are saved; try again in a moment.', code: 'server_error' });
+    }
+  };
+}
+module.exports = { adminHandler, meHandler, publicHandler, instHandler, attemptHandler, readJson, sendJson, ipOf, limited, setBlockSink, setAppCheck };

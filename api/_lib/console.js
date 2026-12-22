@@ -25,10 +25,11 @@ class AdminConsole {
   /** Tests (and anything that writes behind the console's back) call this. */
   clearCaches() { this.store.clear(); this.platform.clear(); }
   /** cp: ControlPlane; platform: platform-firebase or platform-memory; owners: platform-owner emails. */
-  constructor({ cp, platform, owners, env, fetchImpl }) {
+  constructor({ cp, platform, owners, env, fetchImpl, attempts }) {
     const { cachedStore, cachedPlatform } = require('./cache');
     cp.store = cachedStore(cp.store);
     this.cp = cp; this.store = cp.store; this.platform = cachedPlatform(platform); this.owners = (owners || []).map(e => e.toLowerCase());
+    this.attempts = attempts || null; // v48: the attempt service's storage, for "Secure existing data"
     this.env = env || {}; this.now = () => cp.now(); this.fetchImpl = fetchImpl || (typeof fetch === 'function' ? fetch : null);
     cp.auditHook = (actor, action, target, result, detail) => this.audit(actor, action, target ? { ...target, type: target.type || (String(action).split('.')[0]) } : null, result, detail);
     cp.syncFor = inst => this.syncFor(inst);
@@ -63,7 +64,7 @@ class AdminConsole {
       roleId = record.role;
     }
     const perms = rolePerms(roleId, roles);
-    if (record && !record.uid) await this.store.set(K.admins, email, { ...record, uid: decoded.uid, firstSeenAt: this.now() });
+    if (record && !record.uid) await this.store.tx(async t => { const r = await t.get(K.admins, email); if (r && r.status === 'active' && !r.uid) t.set(K.admins, email, { ...r, uid: decoded.uid, firstSeenAt: this.now() }); }); // v48: bound once, never over a removal
     return { email, uid: decoded.uid, role: roleId, roleName: roleName(roleId, roles), owner: roleId === 'owner', perms,
       authTime: Number(decoded.auth_time) * 1000 || 0, ip: ctx.ip || null, ua: (ctx.ua || '').slice(0, 200), sessionId: ctx.sessionId || null,
       requestId: ctx.requestId || rid('req_', 12), prefs: prefs || (record && record.prefs) || null };
@@ -127,13 +128,19 @@ class AdminConsole {
     const now = this.now(); const settingsP = this.settings();
     if (admin.sessionId && /^[A-Za-z0-9_-]{8,64}$/.test(admin.sessionId)) {
       const sid = admin.sessionId;
-      const [prev, mine] = await Promise.all([this.store.get(K.sessions, sid), this.store.where(K.sessions, 'email', admin.email)]);
-      if (prev && prev.revokedAt) bad('This Admin Monitor session was signed out by an administrator. Sign in again.', 401, 'session_revoked');
+      const mine = await this.store.where(K.sessions, 'email', admin.email);
+      // v48: a session record belongs to the admin who started it; another admin can't take it over
+      // (or clear its "signed out" mark) by sending the same session ID. Checked and written in one transaction.
+      const prev = await this.store.tx(async t => {
+        const p = await t.get(K.sessions, sid);
+        if (p && p.email !== admin.email) bad('This Admin Monitor session belongs to someone else. Reload the page.', 409, 'session_conflict');
+        if (p && p.revokedAt) bad('This Admin Monitor session was signed out by an administrator. Sign in again.', 401, 'session_revoked');
+        t.set(K.sessions, sid, { id: sid, email: admin.email, uid: admin.uid, role: admin.role, ip: admin.ip, ua: admin.ua, startedAt: p ? p.startedAt : now, lastAt: now, revokedAt: null });
+        return p;
+      });
       const others = mine.filter(s => s.id !== sid);
       const known = others.some(s => s.ip === admin.ip);
-      await Promise.all([
-        this.store.set(K.sessions, sid, { id: sid, email: admin.email, uid: admin.uid, role: admin.role, ip: admin.ip, ua: admin.ua, startedAt: prev ? prev.startedAt : now, lastAt: now, revokedAt: null }),
-        !prev && !known && others.length ? this.securityEvent('admin.newLocation', { email: admin.email, ip: admin.ip, ua: admin.ua }) : null]);
+      if (!prev && !known && others.length) await this.securityEvent('admin.newLocation', { email: admin.email, ip: admin.ip, ua: admin.ua });
     }
     return { ...(await this.x_whoami(admin)), prefs: admin.prefs || {}, permsAll: PERMS, timeZone: 'Asia/Dhaka (UTC+06:00)', settings: await settingsP };
   }
@@ -142,7 +149,7 @@ class AdminConsole {
     const prefs = { landing: typeof p.landing === 'string' ? p.landing.slice(0, 40) : 'overview', pageSize: [10, 20, 50, 100].includes(Number(p.pageSize)) ? Number(p.pageSize) : 20,
       compact: !!p.compact, alerts: p.alerts !== false };
     if (admin.owner) { const o = await this.store.get(K.admins, '__owner__' + admin.email) || {}; await this.store.set(K.admins, '__owner__' + admin.email, { ...o, email: admin.email, owner: true, prefs, status: 'owner-prefs' }); }
-    else { const r = await this.store.get(K.admins, admin.email); await this.store.set(K.admins, admin.email, { ...r, prefs }); }
+    else await this.store.tx(async t => { const r = await t.get(K.admins, admin.email); if (!r || r.status !== 'active') bad('Your admin access was removed.', 403, 'not_admin'); t.set(K.admins, admin.email, { ...r, prefs }); }); // v48: never revives a removed seat
     return { prefs };
   }
   async x_admin_signoutAll(admin) {

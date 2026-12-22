@@ -44,8 +44,11 @@ podman volume exists examflow-data || podman volume create examflow-data >/dev/n
 ok "image built; data volume examflow-data"
 
 NET=(-p "127.0.0.1:$PORT:$PORT"); [ -n "$HOSTNET" ] && NET=(--network host)
+# v48: inside the container the server listens on all of the container's own addresses (reachable only through the
+# 127.0.0.1 port mapping); with --host-network it must listen on this machine's loopback only.
+CHOST=0.0.0.0; [ -n "$HOSTNET" ] && CHOST=127.0.0.1
 say "Full check"
-podman run --rm "${NET[@]}" --env-file "$ENV_FILE" -e DATA_DIR=/data -e PACKAGE_DIR=/app -v examflow-data:/data:Z "$IMAGE" node server/src/cli.js check \
+podman run --rm "${NET[@]}" --env-file "$ENV_FILE" -e HOST="$CHOST" -e DATA_DIR=/data -e PACKAGE_DIR=/app -v examflow-data:/data:Z "$IMAGE" node server/src/cli.js check \
   || die "Fix the problems above in $ENV_FILE, then run this again."
 
 podman rm -f examflow >/dev/null 2>&1 || true
@@ -56,7 +59,7 @@ if [ "$SYSTEMD" = 1 ] && [ -d /run/systemd/system ]; then
     { echo "# ExamFlow — written by install/6-podman/install.sh"
       echo "[Unit]"; echo "Description=ExamFlow institution server"; echo "After=network-online.target"; echo
       echo "[Container]"; echo "Image=$IMAGE"; echo "ContainerName=examflow"; echo "EnvironmentFile=$ENV_FILE"
-      echo "Environment=DATA_DIR=/data PACKAGE_DIR=/app"; echo "Volume=examflow-data:/data:Z"
+      echo "Environment=DATA_DIR=/data PACKAGE_DIR=/app HOST=$CHOST"; echo "Volume=examflow-data:/data:Z"
       if [ -n "$HOSTNET" ]; then echo "Network=host"; else echo "PublishPort=127.0.0.1:$PORT:$PORT"; fi
       echo "HealthCmd=node server/src/healthcheck.js"; echo "HealthInterval=30s"; echo
       echo "[Service]"; echo "Restart=always"; echo "TimeoutStartSec=120"; echo
@@ -70,7 +73,7 @@ if [ "$SYSTEMD" = 1 ] && [ -d /run/systemd/system ]; then
     ok "systemd unit /etc/systemd/system/examflow.service"
   fi
 else
-  podman run -d --name examflow --restart=always "${NET[@]}" --env-file "$ENV_FILE" -e DATA_DIR=/data -e PACKAGE_DIR=/app -v examflow-data:/data:Z "$IMAGE" >/dev/null
+  podman run -d --name examflow --restart=always "${NET[@]}" --env-file "$ENV_FILE" -e HOST="$CHOST" -e DATA_DIR=/data -e PACKAGE_DIR=/app -v examflow-data:/data:Z "$IMAGE" >/dev/null
   ok "started (no systemd here: podman restarts it while the machine is up)"
 fi
 for i in $(seq 1 60); do sleep 1; podman exec examflow node server/src/healthcheck.js 2>/dev/null && { ok "healthy on 127.0.0.1:$PORT"; break; }; [ "$i" = 60 ] && { podman logs --tail 40 examflow || true; die "ExamFlow did not become healthy (log above)."; }; done

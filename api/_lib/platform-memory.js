@@ -32,7 +32,7 @@ function memoryPlatform(seed = {}) {
     async exams() { return [...exams.values()].map(e => ({ token: e.token, teacherUid: e.teacherUid || null, type: e.type || 'mcq', course: e.course || '', section: e.section || '', createdAt: e.createdAt || null,
       startTime: e.startTime || null, endTime: e.endTime || null, trashed: !!e._trashed, draft: !!e._draft, reopened: !!e.reopened, camOn: !!(e.camMon && e.camMon.on) })); },
     async sessions() { return [...sessions.values()].map(s => ({ id: s.id, examToken: s.examToken, name: s.name || '', studentId: s.studentId || '', submitted: s.submitted === true, startedAt: s.startedAt || null,
-      submittedAt: s.submittedAt || null, score: s.score ?? null, totalMarks: s.totalMarks ?? null, flags: (s.violations || []).length })); },
+      submittedAt: s.submittedAt || null, lastSeen: s.lastSeen || null, score: s.score ?? null, totalMarks: s.totalMarks ?? null, flags: (s.violations || []).length })); },
     async feedback() { return [...feedback.values()].map(copy); },
     async deleteExam(token) { exams.delete(token); log.push(['deleteExam', token]); },
     async deleteFeedback(id) { feedback.delete(id); log.push(['deleteFeedback', id]); },

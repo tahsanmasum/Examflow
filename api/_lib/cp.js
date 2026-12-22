@@ -199,8 +199,7 @@ class ControlPlane {
     if (b.techName !== undefined || b.techEmail !== undefined) patch.technicalContact = { name: str(b.techName, 120, 'Technical contact name'), email: normEmail(str(b.techEmail, 254, 'Technical contact email')) };
     if (b.notes !== undefined) patch.notes = str(b.notes, 2000, 'Notes');
     for (const e of [patch.contact && patch.contact.email, patch.technicalContact && patch.technicalContact.email]) if (e && !EMAIL_RE.test(e)) bad('A contact email is not valid: ' + e);
-    const next = { ...inst, ...patch, updatedAt: this.now() };
-    await this.store.set(C.inst, inst.id, next);
+    const next = await this.patchInst(inst.id, cur => ({ ...cur, ...patch, updatedAt: this.now() }));
     await this.audit(admin, 'institution.update', { inst: inst.id, id: inst.id }, 'ok', { before, after: patch });
     return { institution: this.view(next) };
   }
@@ -469,14 +468,22 @@ class ControlPlane {
     await this.audit(admin, 'server.regcode', { inst: inst.id, id: inst.id }, 'ok', { expiresAt: now + 7 * DAY });
     return { code, expiresAt: now + 7 * DAY };
   }
+  /** v48: read-modify-write of one institution record inside a transaction; fn(current) returns the new record (or null for no change). */
+  async patchInst(id, fn) {
+    return this.store.tx(async t => { const cur = await t.get(C.inst, id); if (!cur) return null; const next = fn(cur); if (next) t.set(C.inst, id, next); return next || cur; });
+  }
   async a_server_reset(admin, b) {
     if (b.confirm !== true) bad('Confirm the reset first.', 400, 'confirm');
     const reason = str(b.reason, 500, 'Reason', true);
     const inst = await this.instOr404(b.id);
     if (!inst.server || !inst.server.serverId) bad('No server is registered.', 409, 'state');
     const sid = inst.server.serverId;
-    const srv = await this.store.get(C.srv, sid); if (srv) await this.store.set(C.srv, sid, { ...srv, active: false, resetAt: this.now(), resetBy: admin.email });
-    await this.store.set(C.inst, inst.id, { ...inst, server: { ...inst.server, reset: true, resetAt: this.now(), status: 'Registration reset' }, updatedAt: this.now() });
+    // v48: one transaction, so a check-in arriving at the same moment can't undo the reset.
+    await this.store.tx(async t => {
+      const srv = await t.get(C.srv, sid); const cur = await t.get(C.inst, inst.id);
+      if (srv) t.set(C.srv, sid, { ...srv, active: false, resetAt: this.now(), resetBy: admin.email });
+      t.set(C.inst, inst.id, { ...cur, server: { ...(cur.server || {}), reset: true, resetAt: this.now(), status: 'Registration reset' }, updatedAt: this.now() });
+    });
     await this.audit(admin, 'server.reset', { inst: inst.id, id: sid }, 'ok', { reason });
     return { ok: true };
   }
@@ -503,7 +510,7 @@ class ControlPlane {
     return { statement: s, sig };
   }
   async recordReport(inst, srv, report, kind) {
-    inst = (await this.store.get(C.inst, inst.id)) || inst;   // never overwrite an admin change made a moment ago
+    inst = (await this.store.get(C.inst, inst.id)) || inst;
     const now = this.now();
     const rep = sanitizeReport(report);
     const pkgRec = rep.packageId ? await this.store.get(C.pkg, rep.packageId) : null;
@@ -512,11 +519,15 @@ class ControlPlane {
     if (pkgOk) {
       const tech = healthy ? { status: 'Installed', confirmedAt: pkgRec.tech && pkgRec.tech.status === 'Installed' ? pkgRec.tech.confirmedAt : now, lastSeenAt: now, serverId: srv.id }
                            : { status: 'Installation failed', reportedAt: now, serverId: srv.id, problem: 'Server reported database: ' + (rep.health && rep.health.db) };
-      const upd = { ...pkgRec, tech };
-      if (pkgRec.adminStatus === 'Revoked' && pkgRec.revoked && !pkgRec.revoked.confirmedAt) upd.revoked = { ...pkgRec.revoked, confirmedAt: now, confirmedBy: srv.id };
-      await this.store.set(C.pkg, pkgRec.id, upd);
+      // v48: re-read inside a transaction, so a revoke or delivery recorded at the same moment is kept.
+      await this.store.tx(async t => {
+        const cur = await t.get(C.pkg, pkgRec.id); if (!cur) return;
+        const upd = { ...cur, tech };
+        if (cur.adminStatus === 'Revoked' && cur.revoked && !cur.revoked.confirmedAt) upd.revoked = { ...cur.revoked, confirmedAt: now, confirmedBy: srv.id };
+        t.set(C.pkg, cur.id, upd);
+      });
     }
-    await this.store.set(C.srv, srv.id, { ...srv, lastSeenAt: now, lastReport: rep, lastKind: kind });
+    await this.store.tx(async t => { const cur = await t.get(C.srv, srv.id); if (cur) t.set(C.srv, srv.id, { ...cur, lastSeenAt: now, lastReport: rep, lastKind: kind }); });
     const status = healthy && !(rep.sync && rep.sync.error) ? 'Healthy' : 'Degraded';
     const prevStatus = inst.server && inst.server.status;
     const syncState = { ...(inst.sync || {}) };
@@ -528,9 +539,15 @@ class ControlPlane {
       if (syncState.appliedVersion && syncState.appliedVersion === syncState.currentVersion) syncState.pendingSince = null;
       if (rep.sync.receipts) syncState.receipts = rep.sync.receipts;
     }
-    await this.store.set(C.inst, inst.id, { ...inst, sync: syncState, server: { serverId: srv.id, registeredAt: srv.registeredAt, lastSeenAt: now,
-      serverVersion: rep.serverVersion || null, packageId: rep.packageId || null, packageVersion: rep.packageVersion || null, interval: rep.interval || null,
-      allowlistVersion: rep.allowlistVersion ?? null, health: rep.health || null, knownPackage: !!pkgOk, status, statusSince: prevStatus === status ? (inst.server && inst.server.statusSince) || now : now } });
+    // v48: only the report's own fields change, inside a transaction, so a teacher list, licence or reset
+    // saved by an admin at the same moment is never overwritten by a check-in.
+    await this.store.tx(async t => {
+      const cur = await t.get(C.inst, inst.id); if (!cur) return;
+      if (cur.server && cur.server.reset && cur.server.serverId === srv.id) return; // reset wins
+      t.set(C.inst, inst.id, { ...cur, sync: syncState, server: { ...(cur.server || {}), serverId: srv.id, registeredAt: srv.registeredAt, lastSeenAt: now,
+        serverVersion: rep.serverVersion || null, packageId: rep.packageId || null, packageVersion: rep.packageVersion || null, interval: rep.interval || null,
+        allowlistVersion: rep.allowlistVersion ?? null, health: rep.health || null, load: rep.load || null, knownPackage: !!pkgOk, status, statusSince: prevStatus === status ? (cur.server && cur.server.statusSince) || now : now, reset: false } });
+    });
     if (this.onServerReport) await this.onServerReport(inst, { prevStatus, status, kind, rep });
     return pkgRec;
   }
@@ -566,17 +583,23 @@ class ControlPlane {
   }
   async checkin(b) {
     if (!this.keys.privatePem) bad('GHUM licensing is not configured yet.', 503, 'not_configured');
-    const srv = await this.store.get(C.srv, String(b.serverId || ''));
-    if (!srv || srv.institutionId !== b.institutionId) bad('Unknown server.', 403, 'unknown_server');
-    if (!srv.active) bad('This server\'s registration was reset by GHUM. Register again with a new code.', 403, 'reset');
+    const srv0 = await this.store.get(C.srv, String(b.serverId || ''));
+    if (!srv0 || srv0.institutionId !== b.institutionId) bad('Unknown server.', 403, 'unknown_server');
+    if (!srv0.active) bad('This server\'s registration was reset by GHUM. Register again with a new code.', 403, 'reset');
     const { sig, ...signed } = b;
-    if (!verifyEd25519(srv.publicKey, Buffer.from(canonical(signed)), sig)) bad('Bad signature.', 403, 'bad_signature');
-    const now = this.now();
+    if (!verifyEd25519(srv0.publicKey, Buffer.from(canonical(signed)), sig)) bad('Bad signature.', 403, 'bad_signature');
     if (!(Math.abs(this.wallClock() - Number(b.ts)) < 5 * 60000)) bad('The server clock is more than 5 minutes off. Fix the server\'s time (NTP).', 403, 'clock');
-    if (!(Number(b.ts) > (srv.lastTs || 0))) bad('Replayed request.', 403, 'replay');
-    await this.store.set(C.srv, srv.id, { ...srv, lastTs: Number(b.ts) });
+    // v48: the replay check and the new timestamp in one transaction — the same signed message sent twice at
+    // once is accepted once; a reset made a moment ago is seen.
+    const srv = await this.store.tx(async t => {
+      const cur = await t.get(C.srv, srv0.id);
+      if (!cur || !cur.active) bad('This server\'s registration was reset by GHUM. Register again with a new code.', 403, 'reset');
+      if (!(Number(b.ts) > (cur.lastTs || 0))) bad('Replayed request.', 403, 'replay');
+      t.set(C.srv, cur.id, { ...cur, lastTs: Number(b.ts) });
+      return { ...cur, lastTs: Number(b.ts) };
+    });
     const inst = await this.store.get(C.inst, srv.institutionId);
-    const pkgRec = await this.recordReport(inst, { ...srv, lastTs: Number(b.ts) }, b.report, 'checkin');
+    const pkgRec = await this.recordReport(inst, srv, b.report, 'checkin');
     const inst2 = await this.store.get(C.inst, srv.institutionId);
     const sync = this.syncFor ? await this.syncFor(inst2) : null;
     return this.statement(inst2, srv, pkgRec, b.nonce, sync);
@@ -598,7 +621,13 @@ function sanitizeReport(r) {
   }
   return { serverVersion: s(r.serverVersion, 40), packageId: s(r.packageId, 40), packageVersion: s(r.packageVersion, 20),
     allowlistVersion: Number.isFinite(r.allowlistVersion) ? r.allowlistVersion : null, interval: Number.isInteger(r.interval) && r.interval > 0 && r.interval < 100000 ? r.interval : null,
-    health: r.health && typeof r.health === 'object' ? { db: s(r.health.db, 20), node: s(r.health.node, 20) } : null, sync };
+    health: r.health && typeof r.health === 'object' ? { db: s(r.health.db, 20), node: s(r.health.node, 20) } : null, sync, load: sanitizeLoad(r.load) };
+}
+/* v49.4: an institution server's load in its last few minutes (numbers only). */
+function sanitizeLoad(l) {
+  if (!l || typeof l !== 'object') return null;
+  const n = (v, max) => Number.isFinite(v) && v >= 0 && v <= max ? Math.round(v) : null;
+  return { at: n(l.at, 1e13), students: n(l.students, 1e7), rpm: n(l.rpm, 1e8), p95: n(l.p95, 1e6), errors: n(l.errors, 1e8), lag: n(l.lag, 1e6), processes: n(l.processes, 1e4), queued: n(l.queued, 1e7), shed: n(l.shed, 1e8) };
 }
 
 module.exports = { ControlPlane, CPError, validateTeachers, parseCsv, C };

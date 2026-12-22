@@ -24,6 +24,23 @@ rules_version = '2';
 //     Other Admin Monitor team members (v47) never need to be listed here:
 //     their actions go through the server (/api/admin), which checks their role.
 //
+//  v49.5: limits against bots and storage abuse — marker: ef-security-v49.5
+//     · An attempt has at most 100 fields, 5,000 answers, 3,000 warnings and 5,000 questions, and its
+//       name, roll and class fields are short text. Feedback fields are short; the visit counter can
+//       only go up by one. Bots are stopped earlier by Firebase App Check (docs/SECURITY-v48.md → v49.5).
+//  v49: camera snapshots in /camShots (below). marker: ef-scale-v49
+//  v49.2: snapshot images must be plain base64 pictures; never stored inside an attempt.
+//  v48 security update — marker: ef-security-v48
+//     · Answer keys live in /examKeys/{token}; only the exam's teacher (and the admin) can read them.
+//       /exams/{token} no longer carries the key, so a student's browser never receives it.
+//     · Students never list /sessions. Their browser reads and writes only its own attempt, by its
+//       unguessable ID (SX- + 26 random characters). Device switch, script review and used-roll
+//       checks go through /api/attempt on the server, which also grades with the key.
+//     · An attempt keeps only a salted hash of its one-time password (otpHash), is stamped with its
+//       exam's teacher (teacherUid), and its score can only be written by the server or the teacher.
+//     After publishing these rules, open Admin Monitor → Security → "Secure existing data" once
+//     (or let each teacher's first sign-in do it for their own exams).
+//
 //  v47 feature switches — marker: ef-features-v1
 //     The Admin Monitor publishes meta/features = { v, off: {feature: true}, kill: {feature: true} }
 //     and per-account overrides in featureUsers/{uid} = { on: {...}, off: {...} }
@@ -56,6 +73,24 @@ service cloud.firestore {
     function existing() { return resource.data; }
     function shortStr(v, max) {
       return v is string && v.size() <= max;
+    }
+    // v49.5: an attempt can't be used as free storage or to slow the teacher's monitor down.
+    function attemptShapeOk(d) {
+      return d.keys().size() <= 100
+        && (!('answers' in d) || (d.answers is map && d.answers.size() <= 5000))
+        && (!('writtenAnswers' in d) || (d.writtenAnswers is map && d.writtenAnswers.size() <= 5000))
+        && (!('violations' in d) || (d.violations is list && d.violations.size() <= 3000))
+        && (!('qSnapshot' in d) || (d.qSnapshot is list && d.qSnapshot.size() <= 5000));
+    }
+    // Text the student types (checked when it is written or changed).
+    function attemptTextOk(d, ks) {
+      return (!ks.hasAny(['name']) || shortStr(d.get('name', ''), 200))
+        && (!ks.hasAny(['studentId']) || shortStr(d.get('studentId', ''), 100))
+        && (!ks.hasAny(['section']) || shortStr(d.get('section', ''), 200))
+        && (!ks.hasAny(['dept']) || shortStr(d.get('dept', ''), 200))
+        && (!ks.hasAny(['session']) || shortStr(d.get('session', ''), 200))
+        && (!ks.hasAny(['date']) || shortStr(d.get('date', ''), 40))
+        && (!ks.hasAny(['course']) || shortStr(d.get('course', ''), 300));
     }
     // ── v47 feature switches (ef-features-v1) ─────────────────────────
     // Missing documents mean "everything on", so these rules never block
@@ -99,6 +134,19 @@ service cloud.firestore {
         && (!usesPictures(d) || usesPictures(prev) || featAllowed('questions.images'));
     }
 
+    // v48: an attempt ID the browser made with its cryptographic generator.
+    function isAttemptId(id) {
+      return id.matches('^SX-[A-Z2-7]{26}$');
+    }
+    // Fields only the server (grading) or the exam's teacher may set on an attempt.
+    function gradeFields() {
+      return ['score', 'pct', 'scoreSource', 'graded', 'gradedAt', 'writtenMarks', 'mcqScore', 'review', 'otp'];
+    }
+    // Fields a student can never change once the attempt exists.
+    function fixedFields() {
+      return ['examToken', 'teacherUid', 'otpHash', 'switchCode', 'studentId', 'id'];
+    }
+
     // True when the signed-in caller owns the exam with this token.
     function examOwner(tok) {
       return signedIn()
@@ -123,9 +171,8 @@ service cloud.firestore {
 
     // ── /exams/{token}: the exam definition, keyed by its share token ──
     // get: OPEN. A student opening ?e=TOKEN has no account, so the document
-    //      must be readable by anyone holding the token. The answer key
-    //      therefore reaches the student's browser; that is inherent to a
-    //      design with no server of its own.
+    //      must be readable by anyone holding the token. Since v48 it holds
+    //      no answer key (that is in /examKeys, below).
     // list: NOT open, so nobody can enumerate every exam on the platform.
     //      Teachers query where('teacherUid','==',uid). The rule reads the
     //      field directly (resource.data.teacherUid) because that is the form
@@ -157,44 +204,124 @@ service cloud.firestore {
     }
 
 
+    // ── /examKeys/{token}: an exam's answer key (v48) ──────────────────
+    // { teacherUid, answerKey: [index of the right option, in the original order], v, updatedAt }
+    // Only the exam's teacher and the admin can read or write it. The server (grading)
+    // reads it with its own credentials, which these rules do not restrict.
+    match /examKeys/{token} {
+      allow get, list: if isAdmin()
+                       || (signedIn() && resource.data.teacherUid == request.auth.uid);
+      allow create: if signedIn()
+                    && incoming().get('teacherUid', '') == request.auth.uid
+                    && incoming().get('answerKey', null) is list
+                    && incoming().get('answerKey', []).size() <= 5000
+                    && (!exists(/databases/$(database)/documents/exams/$(token))
+                        || get(/databases/$(database)/documents/exams/$(token)).data.get('teacherUid', '') == request.auth.uid);
+      allow update: if isAdmin()
+                    || (signedIn()
+                        && existing().get('teacherUid', '') == request.auth.uid
+                        && incoming().get('teacherUid', '') == request.auth.uid
+                        && incoming().get('answerKey', null) is list
+                        && incoming().get('answerKey', []).size() <= 5000);
+      allow delete: if isAdmin()
+                    || (signedIn() && existing().get('teacherUid', '') == request.auth.uid);
+    }
+
+
     // ── /sessions/{sessionId}: one student attempt ─────────────────────
-    // read: OPEN. Three unauthenticated flows need it:
-    //   · resume on another device   where('switchCode','==',CODE)
-    //   · review portal              where('examToken','==',TOKEN)
-    //   · used-roll check            where('examToken','==',TOKEN)
-    // The one-time password is checked in the browser after the read, so the
-    // read itself cannot be gated. This is the widest permission, by design.
-    // Camera monitoring (v39) adds three fields to an attempt, written by the
-    // student's browser before submission, so the update rule below covers them:
-    //   violations[]  entries of type CAMERA_*   (through the existing logViol)
-    //   camShots[]    up to 12 small JPEG snapshots (128x96, about 4 KB each)
-    //   camStatus     { state: 'on' | 'denied' | 'unavailable' | 'off', t }
-    // Because reads here are open (see below), camShots are as readable as the
-    // rest of the attempt. See README, "Security model".
+    // v48. Students are never signed in. Their browser:
+    //   · creates its attempt with an unguessable ID, its exam's teacherUid,
+    //     the password only as otpHash, and no score fields;
+    //   · reads and updates only that attempt (by its ID) until it is submitted,
+    //     never changing who it belongs to, its password, code or roll.
+    // Device switch, script review and used-roll checks go through /api/attempt
+    // (server), so nobody can list attempts except the exam's teacher and the admin.
+    // Attempts saved before v48 (IDs like SS-1700000000000) are readable only by
+    // their teacher and the admin.
+    // Camera monitoring adds violations[], camShots[] and camStatus to an attempt,
+    // written by the student's browser before submission (covered by update below).
     match /sessions/{sessionId} {
-      allow get, list: if true;
+      allow get: if isAttemptId(sessionId)
+                 || isAdmin()
+                 || (signedIn() && resource.data.get('teacherUid', '') == request.auth.uid);
+      allow list: if isAdmin()
+                  || (signedIn() && resource.data.teacherUid == request.auth.uid);
 
-      allow create: if shortStr(incoming().get('examToken', ''), 64)
+      allow create: if isAttemptId(sessionId)
+                    && shortStr(incoming().get('examToken', ''), 64)
                     && incoming().get('examToken', '').size() > 0
-                    && incoming().get('submitted', false) != true;
+                    && incoming().get('submitted', false) != true
+                    && incoming().get('otpHash', '') is string
+                    && incoming().get('otpHash', '').size() == 64
+                    && !incoming().keys().hasAny(gradeFields())
+                    && !incoming().keys().hasAny(['camShots'])
+                    && attemptShapeOk(incoming())
+                    && attemptTextOk(incoming(), incoming().keys())
+                    && exists(/databases/$(database)/documents/exams/$(incoming().examToken))
+                    && incoming().get('teacherUid', '') == get(/databases/$(database)/documents/exams/$(incoming().examToken)).data.get('teacherUid', '');
 
-      // A student's browser (signed out) updates its own attempt until it is
-      // submitted. After that only the teacher who owns the exam (grading) or
-      // the admin may change it. Before, ANY signed-in account could, and
-      // anyone can create an account, so a student could have edited their
-      // own graded score. Also stops a late or replayed write from
-      // un-submitting a finished paper.
-      allow update: if incoming().get('examToken', '') == existing().get('examToken', '')
-                    && (existing().get('submitted', false) != true
-                        || isAdmin()
-                        || examOwner(existing().get('examToken', '')));
+      // v49.2: a student's browser never stores camera snapshots inside the attempt; they go to
+      // /camShots (below), where each picture is checked.
+      // The exam's teacher and the admin may change an attempt at any time (grading).
+      // The student's browser may update its own attempt until it is submitted,
+      // without touching grading fields or who the attempt belongs to.
+      allow update: if isAdmin()
+                    || (signedIn() && existing().get('teacherUid', '') == request.auth.uid
+                        && incoming().get('teacherUid', '') == existing().get('teacherUid', ''))
+                    || examOwner(existing().get('examToken', ''))
+                    || (existing().get('submitted', false) != true
+                        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(gradeFields())
+                        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(fixedFields())
+                        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['camShots'])
+                        && attemptShapeOk(incoming())
+                        && attemptTextOk(incoming(), request.resource.data.diff(resource.data).affectedKeys()));
 
-      // The admin can delete any attempt; a teacher only attempts stamped
-      // with their uid (student writes don't carry teacherUid today).
+      // The admin can delete any attempt; a teacher only their own exams' attempts.
       allow delete: if isAdmin()
                     || (signedIn()
                         && existing().get('teacherUid', '') != ''
                         && existing().get('teacherUid', '') == request.auth.uid);
+    }
+
+
+    // ── /examLive/{token}: live announcements and extra time (v49) ─────
+    // { msgs: [{id, text, at}], extra: [{id, min, at}], teacherUid, updatedAt }.
+    // Small on purpose: students listen to this instead of the whole exam.
+    match /examLive/{token} {
+      allow get: if true;
+      allow list: if false;
+      allow write: if isAdmin()
+                   || (signedIn()
+                       && get(/databases/$(database)/documents/exams/$(token)).data.get('teacherUid', '') == request.auth.uid
+                       && (request.method == 'delete'
+                           || (incoming().keys().hasOnly(['msgs', 'extra', 'teacherUid', 'updatedAt'])
+                               && incoming().get('teacherUid', '') == request.auth.uid
+                               && incoming().get('msgs', []) is list && incoming().get('msgs', []).size() <= 30
+                               && incoming().get('extra', []) is list && incoming().get('extra', []).size() <= 20)));
+    }
+
+    // ── /camShots/{id}: camera snapshots, one per document (v49) ───────
+    // { sid, examToken, teacherUid, t, l, s, img }. Kept apart from the attempt so
+    // the live monitor never re-downloads pictures. The student's browser adds them
+    // to its own unsubmitted attempt; only the exam's teacher and the admin read them.
+    match /camShots/{shotId} {
+      allow get, list: if isAdmin()
+                       || (signedIn() && resource.data.teacherUid == request.auth.uid);
+      allow create: if incoming().get('sid', '') is string
+                    && isAttemptId(incoming().get('sid', ''))
+                    && shotId.matches('^' + incoming().sid + '_[0-9]{1,16}$')
+                    && incoming().keys().hasOnly(['sid', 'examToken', 'teacherUid', 't', 'l', 's', 'img'])
+                    && shortStr(incoming().get('img', ''), 60000)
+                    && incoming().img.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+                    && shortStr(incoming().get('l', ''), 80)
+                    && shortStr(incoming().get('s', ''), 10)
+                    && exists(/databases/$(database)/documents/sessions/$(incoming().sid))
+                    && get(/databases/$(database)/documents/sessions/$(incoming().sid)).data.get('submitted', false) != true
+                    && get(/databases/$(database)/documents/sessions/$(incoming().sid)).data.get('teacherUid', '') == incoming().get('teacherUid', '')
+                    && get(/databases/$(database)/documents/sessions/$(incoming().sid)).data.get('examToken', '') == incoming().get('examToken', '');
+      allow update: if false;
+      allow delete: if isAdmin()
+                    || (signedIn() && existing().get('teacherUid', '') == request.auth.uid);
     }
 
 
@@ -203,11 +330,15 @@ service cloud.firestore {
     match /feedback/{id} {
       allow get, list: if isAdmin();
       allow create: if featCfg().get('off', {}).get('feedback.form', false) != true
+                    && incoming().keys().hasOnly(['name', 'institute', 'type', 'message', 'teacherEmail', 'createdAt', 'at'])
                     && shortStr(incoming().get('name', ''), 120)
                     && shortStr(incoming().get('message', ''), 5000)
                     && incoming().get('message', '').size() > 0
                     && shortStr(incoming().get('type', 'other'), 40)
-                    && shortStr(incoming().get('institute', ''), 200);
+                    && shortStr(incoming().get('institute', ''), 200)
+                    && shortStr(incoming().get('teacherEmail', ''), 200)
+                    && shortStr(incoming().get('at', ''), 40)
+                    && incoming().get('createdAt', 0) is number;
       allow update: if isAdmin();
       allow delete: if isAdmin();
     }
@@ -218,7 +349,10 @@ service cloud.firestore {
     // may exist, so the document can't be used as free storage.
     match /meta/stats {
       allow read: if true;
-      allow write: if incoming().keys().hasOnly(['visits', 'lastVisit']);
+      // v49.5: only +1 at a time, stamped with the server's time, so the counter can't be set to anything else
+      allow write: if incoming().keys().hasOnly(['visits', 'lastVisit'])
+                   && incoming().get('visits', 0) == (resource == null ? 0 : existing().get('visits', 0)) + 1
+                   && incoming().get('lastVisit', null) == request.time;
     }
     match /meta/{doc} {
       allow read: if true;

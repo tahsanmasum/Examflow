@@ -144,6 +144,9 @@ const methods = {
     const v = await this.store.get(K.configV, String(b.versionId || '')); if (!v || v.key !== 'features') bad('Version not found.', 404, 'not_found');
     const target = v.before; if (!target) bad('That was the first version; there is nothing before it to go back to.', 409);
     const before = await this.featureConfig();
+    // v48: undoing (or re-applying) an emergency kill switch needs the same permission as the kill switch itself.
+    const k1 = before.kill || {}, k2 = target.kill || {};
+    if ([...new Set([...Object.keys(k1), ...Object.keys(k2)])].some(k => !!k1[k] !== !!k2[k])) this.need(admin, 'features.emergency');
     const cfg = await this.saveConfig('features', admin, { defaults: target.defaults || {}, kill: target.kill || {} }, before, 'Revert of version ' + v.version + ': ' + String(b.reason || '').slice(0, 200));
     const pub = await this.publishFeatures(cfg);
     await this.audit(admin, 'features.revert', { type: 'feature', id: 'config' }, pub.state === 'applied' ? 'ok' : 'failed', { revertedVersion: v.version, newVersion: cfg.version });
@@ -175,7 +178,7 @@ const methods = {
     if (s.currentVersion === v) return;
     s.currentVersion = v; s.changedAt = this.now();
     s.pendingSince = s.appliedVersion === v ? null : (s.pendingSince || this.now());
-    await this.store.set(C.inst, inst.id, { ...(await this.store.get(C.inst, instId)), sync: s });
+    await this.cp.patchInst(inst.id, cur => ({ ...cur, sync: { ...(cur.sync || {}), currentVersion: s.currentVersion, changedAt: s.changedAt, pendingSince: s.pendingSince } }));
   },
   async syncState(instId) {
     const inst = await this.store.get(C.inst, instId); const s = inst && inst.sync || {};
@@ -188,7 +191,7 @@ const methods = {
     const payload = await this.syncPayload(inst);
     const v = this.syncVersionOf(payload);
     const s = { ...(inst.sync || {}) };
-    if (s.currentVersion !== v) { s.currentVersion = v; s.changedAt = this.now(); s.pendingSince = s.appliedVersion === v ? null : this.now(); await this.store.set(C.inst, inst.id, { ...(await this.store.get(C.inst, inst.id)), sync: s }); }
+    if (s.currentVersion !== v) { s.currentVersion = v; s.changedAt = this.now(); s.pendingSince = s.appliedVersion === v ? null : this.now(); await this.cp.patchInst(inst.id, cur => ({ ...cur, sync: { ...(cur.sync || {}), currentVersion: s.currentVersion, changedAt: s.changedAt, pendingSince: s.pendingSince } })); }
     const out = { version: v, ...payload };
     const reported = inst.server && Number.isFinite(inst.server.allowlistVersion) ? inst.server.allowlistVersion : 0;
     if ((inst.allowlistVersion || 0) > reported) {

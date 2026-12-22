@@ -53,7 +53,7 @@ fi
 setkey DATA_DIR "$DATA" "$ENV_FILE"
 grep -qE '^HOST=' "$ENV_FILE" || setkey HOST 127.0.0.1 "$ENV_FILE"
 grep -qE '^TRUST_PROXY=' "$ENV_FILE" || setkey TRUST_PROXY 1 "$ENV_FILE"
-chown root:wheel "$ENV_FILE"; chmod 644 "$ENV_FILE"   # "nobody" must read it; only administrators can change it
+chown root:nobody "$ENV_FILE"; chmod 640 "$ENV_FILE"   # v48: the service ("nobody") can read it, other accounts can't; only administrators can change it
 chown -R nobody:nobody "$DATA" "$LOGS"; chmod 700 "$DATA"
 PORT="$(grep -E '^PORT=' "$ENV_FILE" | tail -1 | cut -d= -f2 || true)"; PORT="${PORT:-8080}"
 ok "settings $ENV_FILE   data $DATA"

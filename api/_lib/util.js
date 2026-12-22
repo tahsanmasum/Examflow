@@ -53,7 +53,7 @@ function humanCode(groups = 3) {
 const normCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const hashCode = c => sha256('ef-code:' + normCode(c));
 const normEmail = e => String(e || '').trim().toLowerCase();
-const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
+const EMAIL_RE = /^[^\s@<>()",;:`\\\[\]]+@[^\s@<>()",;:`\\\[\]]+\.[^\s@<>()",;:`\\\[\]]+$/; // v48: no backticks, backslashes or brackets
 const TEACHER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._\-\/]{0,63}$/;
 
 module.exports = { canonical, sha256, sha256b64url, signEd25519, verifyEd25519, keyFingerprint, newEd25519,

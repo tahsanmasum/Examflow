@@ -156,9 +156,11 @@ const ACTION_PERMS = {
   'msg.archive': { perm: 'messages.send' },
   // health, security, audit, reports, activity
   'health.get': { perm: 'health.view' },
+  'calendar.get': { perm: 'activity.view' },          // v49.2: shows exam titles and teacher names
   'security.get': { perm: 'security.view' },
   'security.revokeSession': { perm: 'security.manage', reauth: true },
   'security.ackAlert': { perm: 'security.manage' },
+  'security.secureData': { perm: 'security.manage', ownerOnly: true, reauth: true },
   'audit.list': { perm: 'audit.view' },
   'audit.export': { perm: 'audit.export' },
   'reports.run': { perm: 'reports.view' },

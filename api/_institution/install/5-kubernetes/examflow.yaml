@@ -32,6 +32,7 @@ spec:
     metadata:
       labels: { app: examflow }
     spec:
+      automountServiceAccountToken: false   # v48: ExamFlow never talks to the Kubernetes API
       securityContext:
         runAsNonRoot: true
 @PODSECURITY@

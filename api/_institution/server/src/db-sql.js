@@ -356,7 +356,7 @@ function statement(kind, name) { return prepared(kind, name).sql; }
 
 /** SQL + arguments for a documents query: equality on top-level JSON fields, oldest first. */
 const FIELD = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-function docsQuery(kind, col, where, limit) {
+function docsQuery(kind, col, where, limit, since) {
   const parts = [], args = [col];
   const asText = v => typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v);
   if (APPIDX.includes(kind)) {
@@ -382,6 +382,8 @@ function docsQuery(kind, col, where, limit) {
     if (ix && kind === 'mssql') { parts.push(`g_${f} = CAST(LEFT(?, 300) AS NVARCHAR(300))`); args.push(asText(v)); }
     parts.push(`${expr} = ?`); args.push(asText(v));
   }
+  // v49.1: only the documents changed after `since` (server clock, ms) — the Live Monitor's follow-up polls
+  if (since !== undefined && since !== null) { parts.push('updated > ?'); args.push(Number(since)); }
   let sql = 'SELECT id, data FROM docs WHERE col = ?' + parts.map(p => ' AND ' + p).join('');
   if (kind === 'sqlite') {
     sql += ' ORDER BY created';

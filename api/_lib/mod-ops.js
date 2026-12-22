@@ -52,6 +52,14 @@ async function securityAlerts(con, now) {
     text: `${list.length} refused Admin Monitor attempts from ${list[0].ip || 'an unknown address'} within an hour (${Array.from(new Set(list.map(x => x.email || 'no email'))).slice(0, 3).join(', ')}).`, t: list[list.length - 1].t });
   for (const e of sec.filter(e => e.kind === 'admin.newLocation')) out.push({ id: 'newloc_' + e.email.replace(/[^A-Za-z0-9]/g, '_') + '_' + bucket(e.t), level: 'medium', kind: 'Admin sign-in from a new address',
     text: `${e.email} opened the Admin Monitor from a new address (${e.ip || 'unknown'}).`, t: e.t });
+  // v49.5: blocked traffic. Each address is reported at most once per 10 minutes per route, so 3 reports in an hour
+  // means it kept going for half an hour; 20 different addresses in an hour looks like a spread-out attack.
+  const hourAgo = now - HOUR, blocks = sec.filter(e => (e.kind === 'rate.limited' || e.kind === 'appcheck.failed') && e.t > hourAgo);
+  const perIp = {}; for (const e of blocks) (perIp[e.ip || '?'] = perIp[e.ip || '?'] || []).push(e);
+  for (const [ip, list] of Object.entries(perIp)) if (list.length >= 3) out.push({ id: 'flood_' + ip.replace(/[^A-Za-z0-9]/g, '_') + '_' + bucket(now), level: 'high', kind: 'Possible bot or flood',
+    text: `${ip} kept hitting the limits for 30+ minutes (${Array.from(new Set(list.map(x => x.route))).join(', ')}). If it continues, block it in Vercel → Firewall.`, t: list[0].t });
+  if (Object.keys(perIp).length >= 20) out.push({ id: 'spread_' + bucket(now), level: 'high', kind: 'Many addresses blocked',
+    text: `${Object.keys(perIp).length} different addresses were blocked in the last hour. Check Security → Blocked traffic, and consider APPCHECK=enforce.`, t: now });
   const risky = recentAudit.filter(a => a.risk === 'high' && a.result === 'ok');
   const by = {}; for (const a of risky) (by[a.actor] = by[a.actor] || []).push(a);
   for (const [who, list] of Object.entries(by)) if (list.length >= 10) out.push({ id: 'burst_' + String(who).replace(/[^A-Za-z0-9]/g, '_') + '_' + bucket(now), level: 'high', kind: 'Burst of high-risk changes',
@@ -272,7 +280,8 @@ const methods = {
     let sw = null; try { sw = require('./builder').softwareInfo(this.cp.sw()); } catch (e) { sw = { error: e.message }; }
     const servers = insts.map(i => { const h = serverHealth(i, now); return { id: i.id, name: i.name, ...h, serverVersion: i.server && i.server.serverVersion || null, packageVersion: i.server && i.server.packageVersion || null,
       compatible: !i.server || !i.server.serverVersion ? null : sw && sw.serverVersion ? (String(i.server.serverVersion).split('.')[0] === String(sw.serverVersion).split('.')[0]) : null,
-      needsMaintenance: !!(i.server && i.server.serverVersion && sw && sw.serverVersion && i.server.serverVersion !== sw.serverVersion), sync: i.sync || null }; });
+      needsMaintenance: !!(i.server && i.server.serverVersion && sw && sw.serverVersion && i.server.serverVersion !== sw.serverVersion), sync: i.sync || null,
+      load: i.server && i.server.load && i.server.load.at > now - 15 * 60000 ? i.server.load : null }; });
     const errors = errorsP; const failed = auditP.filter(a => a.result === 'failed').slice(0, 30); const events = eventsP;
     return { checks, deploy, frontendVersion: frontend, software: sw, servers, errors, failedOps: failed, events, serverTime: now, tookMs: Date.now() - t0,
       definitions: { Healthy: 'Reported within 3 check-in intervals; database and last configuration sync OK.', Degraded: 'Reporting, but something it reports is wrong.', Unknown: 'No report for more than 3 intervals but less than 24 hours. Not a confirmed outage.', Offline: 'No report for over 24 hours.', 'Not connected': 'No server registered.' },
@@ -289,6 +298,11 @@ const methods = {
       return { email: a.email, role: a.roleName, account: !!u, verified: u ? u.emailVerified : null, providers: u ? u.providers : [], factors: u ? u.mfaFactors : [],
         note: !u ? 'No account yet.' : u.mfaFactors.length ? 'Second factor enrolled in Firebase.' : u.providers.includes('google.com') ? 'Signs in with Google: 2-step verification is managed in the Google account and isn\'t visible to ExamFlow.' : 'Password only, no second factor. Use Google sign-in with 2-step verification for admins.' }; }));
     const sessions = sessions0; const sec = sec0;
+    const appCheck = ['monitor', 'enforce'].includes(String((this.env && this.env.APPCHECK) || '').toLowerCase()) ? String(this.env.APPCHECK).toLowerCase() : 'off';
+    const bl = {}; for (const e of sec.filter(e => e.kind === 'rate.limited' || e.kind === 'appcheck.failed')) {
+      const why = e.kind === 'rate.limited' ? 'too many requests' : 'bot check: ' + (e.reason || 'failed'), k = (e.ip || '?') + '|' + (e.route || '') + '|' + why;
+      const b = bl[k] = bl[k] || { ip: e.ip || null, route: e.route || '', why, n: 0, last: 0, ua: e.ua || '' }; b.n++; if (e.t > b.last) { b.last = e.t; b.ua = e.ua || b.ua; } }
+    const blocked = { appCheck, rows: Object.values(bl).sort((a, b) => b.last - a.last).slice(0, 50) };
     const denied = {}; for (const e of sec.filter(e => e.kind === 'admin.denied')) { const k = (e.email || 'no email') + ' · ' + (e.ip || '?'); denied[k] = denied[k] || { who: e.email || null, ip: e.ip || null, n: 0, last: 0, codes: {} }; denied[k].n++; denied[k].last = Math.max(denied[k].last, e.t); denied[k].codes[e.code] = (denied[k].codes[e.code] || 0) + 1; }
 
     let rulesAdmins = null; if (typeof src === 'string') { const m = /function adminEmails\(\)\s*\{\s*return\s*\[([^\]]*)\]/.exec(src); if (m) rulesAdmins = (m[1].match(/'([^']+)'|"([^"]+)"/g) || []).map(x => x.replace(/['"]/g, '').toLowerCase()); }
@@ -300,11 +314,70 @@ const methods = {
       { item: 'Platform owners match the Firestore rules', ok: rulesAdmins ? this.owners.every(o => rulesAdmins.includes(o)) && rulesAdmins.every(o => this.owners.includes(o)) : null,
         detail: rulesAdmins ? 'Rules: ' + rulesAdmins.join(', ') + ' · Server: ' + this.owners.join(', ') : 'Could not read the published rules (give the service account the "Firebase Rules Viewer" role to check this).' },
       { item: 'Firestore rules include the v47 feature checks', ok: rules === 'yes' ? true : rules === 'no' ? false : null, detail: rules === 'unknown' ? 'Could not read the published rules (give the service account the "Firebase Rules Viewer" role to check this).' : '' },
+      { item: 'Firestore rules include the v48 security update', ok: typeof src === 'string' ? src.includes('ef-security-v48') : null, detail: typeof src === 'string' ? (src.includes('ef-security-v48') ? 'Answer keys and attempts are protected.' : 'Publish the v48 firestore.rules (Firebase Console → Firestore → Rules).') : 'Could not read the published rules (give the service account the "Firebase Rules Viewer" role to check this).' },
+      await (async () => { const st = await this.store.get(K.config, 'v48secure'); return { item: 'Existing data secured (v48)', ok: st && st.done ? true : null, state: st ? 'In progress' : 'Not run yet',
+        detail: st && st.done ? `Done ${new Date(st.updatedAt).toISOString().slice(0, 10)}: ${st.counts.keys} answer keys moved, ${st.counts.passwords} passwords hashed, ${st.counts.attempts} attempts stamped.` : 'Run "Secure existing data" below once, outside exam times.' }; })(),
+      { item: 'Bot check (Firebase App Check) on ExamFlow\'s APIs', ok: appCheck === 'enforce' ? true : appCheck === 'monitor' ? null : false, state: appCheck === 'monitor' ? 'Watch only' : undefined,
+        detail: appCheck === 'enforce' ? 'Requests that don\'t come from the ExamFlow page are refused.' : appCheck === 'monitor' ? 'Checked and reported below, not refused yet. Switch APPCHECK to enforce when the page shows no real users being reported.' : 'Off. See docs/SECURITY-v48.md → v49.5 (free).' },
+      { item: 'Firestore rules include the v49.5 limits', ok: typeof src === 'string' ? src.includes('ef-security-v49.5') : null, detail: typeof src === 'string' ? (src.includes('ef-security-v49.5') ? 'Attempt size limits, short feedback fields, a counter that only counts.' : 'Publish firestore.rules from the v49.5 update.') : 'Could not read the published rules.' },
       { item: 'Every owner signs in with a verified account', ok: mfa.filter(m => m.role === 'Platform Owner').every(m => m.verified), detail: '' }
     ];
-    return { team: all.map(a => ({ email: a.email, role: a.roleName, perms: a.perms || null, lastSeenAt: a.lastSeenAt })), roles: team.roles, mfa, sessions, failedAuth: Object.values(denied).sort((a, b) => b.n - a.n).slice(0, 30),
+    return { blocked, team: all.map(a => ({ email: a.email, role: a.roleName, perms: a.perms || null, lastSeenAt: a.lastSeenAt })), roles: team.roles, mfa, sessions, failedAuth: Object.values(denied).sort((a, b) => b.n - a.n).slice(0, 30),
       permissionDenials: sec.filter(e => e.kind === 'permission.denied').slice(0, 30), permissionChanges: audit.filter(a => /^(admins|roles)\./.test(a.action)).sort((a, b) => b.t - a.t).slice(0, 30),
       highRisk: audit.filter(a => a.risk === 'high').sort((a, b) => b.t - a.t).slice(0, 50), alerts: await securityAlerts(this, now), review, serverTime: now };
+  },
+  /* v49: the exam calendar — exams opening in the next days, how many students to expect in each hour, and
+     peaks to prepare for (no releases while large exams run). Expected students per exam = the class list
+     when known, otherwise that teacher's average attempts per exam (at least 1). */
+  async x_calendar_get(admin, b) {
+    const now = this.now(), HOUR = 3600000, days = Math.min(Math.max(Number(b.days) || 7, 1), 31);
+    const [exams, sessions, teachers] = await Promise.all([this.platform.exams(), this.platform.sessions(), this.platform.teachers()]);
+    const perExam = new Map(); for (const s of sessions) perExam.set(s.examToken, (perExam.get(s.examToken) || 0) + 1);
+    const byTeacher = new Map(); for (const e of exams) { const n = perExam.get(e.token); if (n) { const t = byTeacher.get(e.teacherUid) || { n: 0, k: 0 }; t.n += n; t.k++; byTeacher.set(e.teacherUid, t); } }
+    const tname = new Map(teachers.map(t => [t.uid, t.name || t.email || t.uid]));
+    const expect = e => e.students || Math.max(1, Math.round(((byTeacher.get(e.teacherUid) || {}).n || 0) / (((byTeacher.get(e.teacherUid) || {}).k) || 1)));
+    const live = exams.filter(e => !e.trashed && !e.draft && e.startTime && e.endTime && e.startTime <= now && (e.endTime > now || e.reopened));
+    const soon = exams.filter(e => !e.trashed && !e.draft && e.startTime && e.startTime > now && e.startTime < now + days * 86400000).sort((x, y) => x.startTime - y.startTime);
+    const slots = new Map();
+    for (const e of soon) { const k = Math.floor(e.startTime / HOUR) * HOUR; const s = slots.get(k) || { start: k, exams: 0, expected: 0 }; s.exams++; s.expected += expect(e); slots.set(k, s); }
+    const hours = [...slots.values()].sort((x, y) => x.start - y.start);
+    const peak = hours.reduce((m, h) => h.expected > (m ? m.expected : -1) ? h : m, null);
+    const activeNow = sessions.filter(s => !s.submitted && s.startedAt && s.startedAt > now - 6 * HOUR).length;
+    // v49.4: right now — students who saved in the last 2 minutes, starts and submits in the last 10, app errors in the
+    // last hour, and what institution servers reported at their last check-in
+    const MIN = 60000, errs = await this.store.recent(K.errors, 't', now - HOUR, 5000).catch(() => []);
+    const insts = await this.store.all(C.inst).catch(() => []);
+    const instLoad = insts.filter(i => i.server && i.server.load && i.server.load.at > now - 15 * MIN).map(i => ({ name: i.name, ...i.server.load }));
+    const live2 = { saving: sessions.filter(s => !s.submitted && s.lastSeen && s.lastSeen > now - 2 * MIN).length,
+      started10: sessions.filter(s => s.startedAt && s.startedAt > now - 10 * MIN).length, submitted10: sessions.filter(s => s.submittedAt && s.submittedAt > now - 10 * MIN).length,
+      errors1h: errs.length, institutions: instLoad, instStudents: instLoad.reduce((a, l) => a + (l.students || 0), 0) };
+    const big = Number(b.bigThreshold) || 500;
+    return { serverTime: now, days, now2: live2, live: live.map(e => ({ token: e.token, course: e.course, teacher: tname.get(e.teacherUid) || null, endTime: e.endTime, expected: expect(e) })), activeNow,
+      upcoming: soon.slice(0, 300).map(e => ({ token: e.token, course: e.course, teacher: tname.get(e.teacherUid) || null, startTime: e.startTime, endTime: e.endTime, expected: expect(e), camera: !!e.camOn })),
+      hours, peak, bigThreshold: big, warnings: hours.filter(h => h.expected >= big).map(h => ({ start: h.start, expected: h.expected, text: `About ${h.expected} students start in the hour from ${new Date(h.start).toISOString().slice(0, 16).replace('T', ' ')} UTC. Don't deploy changes around then.` })) };
+  },
+  /* v48: moves answer keys out of every exam, hashes old plain-text attempt passwords and stamps attempts with
+     their teacher. Works in steps (about 20 seconds each) so it never times out; the page calls it again with
+     `after` until done. Safe to run again. Nothing is deleted. */
+  async x_security_secureData(admin, b) {
+    if (b.confirm !== true) bad('Confirm first.', 400, 'confirm');
+    if (!this.attempts) bad('The attempt service is not available on this server.', 503, 'not_configured');
+    const { secureExam } = require('./attempt-core');
+    const t0 = Date.now(); const after = String(b.after || '');
+    const tokens = (await this.platform.exams()).map(e => e.token).filter(Boolean).sort();
+    const prev = (after && await this.store.get(K.config, 'v48secure')) || null;
+    const counts = prev && prev.counts ? { ...prev.counts } : { exams: 0, keys: 0, passwords: 0, attempts: 0, snapshots: 0 };
+    let next = null, n = 0, last = after;
+    for (const tok of tokens) {
+      if (after && tok <= after) continue;
+      if (n >= 300 || Date.now() - t0 > 20000) { next = last; break; }
+      const exam = await this.attempts.getExam(tok); n++; last = tok;
+      if (exam) { counts.exams++; await secureExam(this.attempts, { ...exam, token: tok }, counts); }
+    }
+    const done = next === null;
+    await this.store.set(K.config, 'v48secure', { done, counts, updatedAt: this.now(), by: admin.email, total: tokens.length });
+    if (done) await this.audit(admin, 'security.secureData', { type: 'data', id: 'v48' }, 'ok', counts);
+    return { done, next, counts, total: tokens.length };
   },
   async x_security_revokeSession(admin, b) {
     if (b.confirm !== true) bad('Confirm first.', 400, 'confirm');
@@ -314,6 +387,8 @@ const methods = {
     for (const x of await this.store.where(K.sessions, 'email', s.email)) await this.store.set(K.sessions, x.id, { ...x, revokedAt: this.now(), revokedBy: admin.email });
     let tokens = 'revoked'; try { if (s.uid) await this.platform.revokeTokens(s.uid); } catch (e) { tokens = 'failed: ' + e.message; }
     await this.audit(admin, 'security.revokeSession', { type: 'admin', id: s.email }, tokens === 'revoked' ? 'ok' : 'failed', { sessionId: s.id, tokens });
+    // v48: say so plainly when their Firebase sign-in could not be ended (the Admin Monitor sessions still are).
+    if (tokens !== 'revoked') bad('Their Admin Monitor sessions were ended, but their Firebase sign-in could not be revoked (' + tokens.slice(8, 200) + '). Try again, or disable the account under Users.', 502, 'revoke_failed');
     return { ok: true, note: 'Signed out of the Admin Monitor everywhere. Firebase sign-in tokens were ' + tokens + '; any other ExamFlow tab of theirs ends within about an hour.' };
   },
   async x_security_ackAlert(admin, b) {

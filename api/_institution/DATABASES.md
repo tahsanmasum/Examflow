@@ -245,6 +245,90 @@ Keep the database close to the ExamFlow server, on the same network or data cent
 2. Restart it.
 3. Run `rs.initiate()` once.
 
+## Large exams
+
+How many students can take an exam at the same moment depends on the server, the database and the network. These were measured with the built-in load test (v49.1) on a small 2-core machine that was also running the test itself, with SQLite, a 30-question exam, answers saved every 15 seconds, everyone submitting at the end and a teacher watching the Live Monitor throughout:
+
+| Students at once | Settings | Result |
+|---|---|---|
+| 1,000 | defaults | 0 errors; saves answered in 2 ms (95% of them) |
+| 5,000 | defaults | 0 errors; saves 48 ms, starting an attempt 18 ms (95%) |
+| 10,000 | `WORKERS=2` | 0 errors; about 1,000 requests a second; saves 5 ms, submits 16 ms, grading 13 ms (95%) |
+
+Your numbers will differ. Measure your own server (below) before a big exam.
+
+**What to set**
+
+| Students at once | Server | Settings |
+|---|---|---|
+| up to ~3,000 | 2 CPU cores, 4 GB RAM | defaults (SQLite, `WORKERS=1`) |
+| ~3,000–10,000 | 4+ cores, 8 GB RAM, SSD | `WORKERS=auto`; SQLite is fine, PostgreSQL if the database is on another machine |
+| more than 10,000 | 8+ cores, PostgreSQL on its own machine | `WORKERS=auto`; or split students across exams/sections at different times |
+
+**The network is usually the limit.** The ExamFlow page is about 450 KB (compressed) the first time a student opens it, and is not sent again while it hasn't changed. 5,000 students opening the link in the same 30 seconds need about 600 Mbit/s. Students who open the link a few minutes early wait in the waiting room instead, which spreads this out. After that, an exam needs very little: about 1 KB per student every 15 seconds.
+
+**What keeps it light (v49.1)**
+
+- Answers are kept on the student's device and sent every 15 seconds and on submit (switch: *Light saving for large exams*).
+- The Live Monitor asks only for attempts that changed since its last look, without their unchanged question lists.
+- A school network where hundreds of students share one internet address is not mistaken for an attack (the limits that stop password guessing are unchanged).
+- When the server falls behind, background saves are asked to wait a few seconds; the browser keeps the answers and retries. Starting, submitting, grading and teachers' actions are never held back.
+- When requests pile up (v49.4), the server works on 8 at a time per process and lines the rest up, submits first; a request that would wait longer than 20 seconds is asked to retry, and the page retries by itself (`QUEUE_LIMIT`, `QUEUE_MAX`, `QUEUE_WAIT_SECONDS`).
+- With `WORKERS` above 1, several web processes share the port; only the main process talks to GHUM, and sign-in and password-guessing limits are counted in the database so they hold across processes.
+
+**Measure your server**
+
+1. Put a random value in `.env`: `LOAD_TEST_KEY=` followed by 24 or more characters, and restart ExamFlow.
+2. As a teacher, create a test exam (any questions) that is open now. Copy its exam code.
+3. Run, at a quiet time:
+   ```
+   node server/src/cli.js load-test --exam EX-XXXXXXXXXX --students 2000 --minutes 5
+   ```
+   Options: `--ramp 60` (seconds over which students join), `--save 15` (seconds between saves), `--url` (the server's address, default this machine), `--no-page` (skip the page download). Run it from another machine on the campus network to include the network.
+4. It prints how long each kind of request took and whether the server coped.
+5. Remove the test attempts: `node server/src/cli.js delete-test-attempts --exam EX-XXXXXXXXXX` (only attempts named "Load test …" are deleted), delete the test exam, and remove `LOAD_TEST_KEY` from `.env`.
+
+## Several machines
+
+When one machine is not enough (more than about 10,000 students at once, or you want a spare machine if one fails), run ExamFlow on two or more machines that share one database server.
+
+1. Set up PostgreSQL (or another database server from this guide) on its own machine. SQLite can't be shared between machines.
+2. Copy the **same** ExamFlow package to every machine. Put the same `.env` on each, with the database settings, and add:
+   - on one machine: `SERVER_ROLE=main`
+   - on every other machine: `SERVER_ROLE=web`
+3. On the main machine only: `node server/src/cli.js register --code …` (as in the README), then start ExamFlow there first. It prepares the database.
+4. Start ExamFlow on the other machines. They read the licence from the database and never contact GHUM. `node server/src/cli.js check` on a web machine shows the licence the main machine registered.
+5. Put a load balancer in front (nginx, HAProxy or the university's own). Any machine can answer any request, so no "sticky sessions" are needed. nginx example:
+   ```
+   upstream examflow {
+     least_conn;
+     server 10.0.0.11:8080;   # main
+     server 10.0.0.12:8080;   # web
+     keepalive 64;
+   }
+   server {
+     listen 443 ssl http2;
+     server_name examflow.your-university.edu;
+     # ssl_certificate … ; ssl_certificate_key … ;
+     client_max_body_size 30m;
+     location / {
+       proxy_pass http://examflow;
+       proxy_http_version 1.1;
+       proxy_set_header Connection "";
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+     }
+   }
+   ```
+6. Sign-in sessions, password-guessing limits and load figures are kept in the database, so they hold whichever machine a request reaches. `WORKERS=auto` can be set on every machine too.
+
+To update: install the new package on every machine (main first), then restart the others.
+
+Measured (v49.4, two machines on one PostgreSQL 16, round-robin balancer, all on one small 2-core test machine): 3,000 students at once, 0 errors, about 300 requests a second; saves answered in 5 ms, starting 15 ms, submitting 10 ms, grading 12 ms (95% of requests).
+
+**Watching the load.** As the institution admin, open `/api/metrics` on your ExamFlow address while an exam runs: students active, requests a minute, response time (95%), errors, requests waiting, and the total across machines. For the network side (bandwidth, CPU), use the tools your IT team already has.
+
 ## Moving from SQLite to a database server
 
 You can start on SQLite and move later. Keep the same data folder: it also holds the server's identity key.

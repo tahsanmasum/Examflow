@@ -1,6 +1,6 @@
 {
   "name": "examflow",
-  "version": "47.0.0",
+  "version": "49.5.0",
   "private": true,
   "description": "ExamFlow site (static) plus the institution control plane (/api/admin, /api/inst, /api/me, /api/public) on Vercel.",
   "engines": { "node": ">=20" },

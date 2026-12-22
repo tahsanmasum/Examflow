@@ -29,6 +29,10 @@ function readConfig(env = process.env) {
     publicUrl: String(env.PUBLIC_URL || '').replace(/\/+$/, ''),
     authMode: String(env.AUTH_MODE || 'local').toLowerCase(),
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
+    proxyHops: Math.max(1, Math.min(5, Number(env.TRUST_PROXY_HOPS) || 1)),
+    // v49.5: per-address flood limit for /api (token bucket)
+    ipBurst: Math.max(100, Math.min(1000000, Number(env.IP_BURST) || 5000)),
+    ipRate: Math.max(10, Math.min(100000, Number(env.IP_RATE) || 1000)),
     admins: String(env.INSTITUTION_ADMIN_EMAILS || '').split(',').map(normEmail).filter(Boolean),
     oidc: {
       issuer: String(env.OIDC_ISSUER || '').replace(/\/+$/, ''),
@@ -44,10 +48,22 @@ function readConfig(env = process.env) {
     modelsDir: env.MODELS_DIR ? path.resolve(env.MODELS_DIR) : null,
     sessionDays: Number(env.SESSION_DAYS || 14),
     logRequests: env.LOG_REQUESTS === '1',
-    maxBodyBytes: 2 * 1024 * 1024
+    maxBodyBytes: 2 * 1024 * 1024,
+    // v49.1: large institutions
+    workers: (() => { const v = String(env.WORKERS || '1').trim().toLowerCase(); const cpu = (require('node:os').availableParallelism || (() => require('node:os').cpus().length))();
+      const n = v === 'auto' ? cpu : Number(v); return Number.isInteger(n) && n >= 1 ? Math.min(n, 64) : 1; })(),
+    busyLagMs: Math.max(100, Number(env.BUSY_LAG_MS || 800) || 800),
+    loadTestKey: String(env.LOAD_TEST_KEY || '').length >= 24 ? String(env.LOAD_TEST_KEY) : '',
+    // v49.4: several machines on one database. One machine is "main" (talks to GHUM, runs clean-ups); the others are "web".
+    role: ['main', 'web'].includes(String(env.SERVER_ROLE || '').toLowerCase()) ? String(env.SERVER_ROLE).toLowerCase() : '',
+    queueLimit: Math.max(1, Math.min(256, Number(env.QUEUE_LIMIT) || 8)),
+    queueMax: Math.max(10, Math.min(100000, Number(env.QUEUE_MAX) || 5000)),
+    queueWaitMs: Math.max(1000, Math.min(120000, (Number(env.QUEUE_WAIT_SECONDS) || 20) * 1000))
   };
   if (!c.modelsDir) c.modelsDir = path.join(c.dataDir, 'models');
   c.db = readDbConfig(env, errors, warnings);
+  // v49.4: machines that share one database can't share a SQLite file (it lives on one machine's disk)
+  if (c.role === 'web' && c.db && c.db.type === 'sqlite') errors.push('SERVER_ROLE=web needs a shared database server (for example PostgreSQL). A SQLite file can only be used by one machine. See DATABASES.md → Several machines.');
 
   if (!c.publicUrl) errors.push('PUBLIC_URL is missing. Set it to the address teachers will open, e.g. https://examflow.your-university.edu');
   else {

@@ -23,6 +23,11 @@
                                              print the script a DBA can run to create ExamFlow's tables
                                              (needs no .env and no database connection)
      node server/src/cli.js status           short summary
+     node server/src/cli.js load-test --exam EX-… --students 1000 [--minutes 5] [--ramp 60] [--save 15] [--url http://127.0.0.1:PORT]
+                                             simulate that many students taking a TEST exam on this server at
+                                             once and report how it coped (v49.1; see DATABASES.md → Large exams)
+     node server/src/cli.js delete-test-attempts --exam EX-…
+                                             delete the "Load test" attempts a load test left on that exam
    With Docker:  docker compose exec examflow node server/src/cli.js <command>
    Settings come from .env in the current folder, or the file named by EXAMFLOW_ENV_FILE. */
 const path = require('node:path');
@@ -78,6 +83,14 @@ async function main() {
     out(fail ? `\n${fail} check(s) failed. Fix them before starting the server.` : '\nAll checks passed.');
     process.exit(fail ? 1 : 0);
   }
+  if (cmd === 'load-test') {
+    const { config } = readConfig();
+    const num = (k, d, lo, hi) => { const v = arg(k); if (v === undefined || v === null || v === true) return d; const n = Number(v); if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`--${k} must be between ${lo} and ${hi}`); return n; };
+    const exam = arg('exam'); if (!exam || exam === true) throw new Error('Usage: load-test --exam EX-XXXXXXXXXX --students 1000   (make a test exam first)');
+    const url = (arg('url') && arg('url') !== true) ? arg('url') : `http://127.0.0.1:${config.port}`;
+    const r = await require('./loadtest').run({ url, exam: String(exam), students: num('students', 100, 1, 200000), minutes: num('minutes', 5, 1, 240), ramp: num('ramp', 60, 0, 3600), save: num('save', 15, 1, 300), page: !process.argv.includes('--no-page'), key: config.loadTestKey, instId: (readPackage(config.packageDir).manifest || {}).institution?.id }, out);
+    process.exit(r.ok ? 0 : 1);
+  }
   const parts = boot();
   const { db, config, pkg } = parts;
   try {
@@ -93,6 +106,14 @@ async function main() {
       const st = lic.state();
       out(`Licence: ${st.status}` + (st.activatesAt ? `\nActive from: ${new Date(st.activatesAt).toISOString()}` : '') + (st.expiresAt ? `\nExpires: ${new Date(st.expiresAt).toISOString()} (${st.remainingDays} days left)` : '')
         + `\nNew exams allowed: ${st.canCreateExams ? 'yes' : 'no'}` + (st.message ? '\n' + st.message : '') + (lic.lastError ? '\nLast error: ' + lic.lastError : ''));
+    } else if (cmd === 'delete-test-attempts') {
+      const exam = arg('exam'); if (!exam || exam === true) throw new Error('Usage: delete-test-attempts --exam EX-XXXXXXXXXX');
+      let n = 0;
+      for (const d of db.query('sessions', [['examToken', '==', String(exam)]], 1000000)) {
+        if (d.data.loadTest === true && /^Load test \d+$/.test(String(d.data.name || '')) && /^LT-\d+$/.test(String(d.data.studentId || ''))) { db.deleteDoc('sessions', d.id); n++; }
+      }
+      db.audit('it-admin', 'loadtest.cleanup', String(exam), 'ok', { deleted: n });
+      out(`Deleted ${n} load-test attempt(s) from ${exam}. Real students' attempts were not touched.`);
     } else if (cmd === 'teacher-codes') {
       if (config.authMode !== 'local') throw new Error('Activation codes are only for AUTH_MODE=local. With OIDC, teachers sign in with the institution account.');
       const auth = new Auth({ db, config });

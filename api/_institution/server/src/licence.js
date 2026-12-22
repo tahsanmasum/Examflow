@@ -33,11 +33,17 @@ class Licence {
     this.offlineGraceDays = config.offlineGraceDays ?? (pkg.manifest.licence && pkg.manifest.licence.offlineGraceDays) ?? 7;
     this.keyFile = path.join(config.dataDir, 'server-identity.pem');
     this.last = null; this.lastError = null; this.inflight = null;
-    const cached = db.getMeta('licence_statement');
-    if (cached) { try { const c = JSON.parse(cached); if (this.verifyStatement(c.statement, c.sig)) this.last = { ...c, mono: null }; } catch (e) {} }
+    this.passive = false;
+    this.reloadFromDb();
+  }
+  /** The last statement GHUM signed, as saved in the database (verified again here). */
+  reloadFromDb() {
+    const cached = this.db.getMeta('licence_statement');
+    if (cached) { try { const c = JSON.parse(cached); if (this.verifyStatement(c.statement, c.sig) && (!this.last || c.verifiedAt >= this.last.verifiedAt)) this.last = { ...c, mono: null }; } catch (e) {} }
   }
   serverId() { return this.db.getMeta('server_id'); }
-  registered() { return !!(this.serverId() && fs.existsSync(this.keyFile)); }
+  // a passive process (another web process or a "web" machine) has no key of its own: the main one registered for it
+  registered() { return !!(this.serverId() && (this.passive || fs.existsSync(this.keyFile))); }
 
   verifyStatement(statement, sig) {
     if (!statement || !verifyEd25519(this.ghumKey, Buffer.from(canonical(statement)), sig)) return false;
@@ -58,7 +64,8 @@ class Licence {
       serverVersion: SERVER_VERSION, packageId: this.pkg.manifest.packageId, packageVersion: this.pkg.manifest.packageVersion,
       allowlistVersion: Number(this.db.getMeta('allowlist_version') || 0), interval: this.config.licenceCheckSec,
       health: { db: dbOk ? 'ok' : 'error', node: process.version },
-      ...(this.sync ? { sync: this.sync.report() } : {})
+      ...(this.sync ? { sync: this.sync.report() } : {}),
+      ...(this.loadReport ? { load: this.loadReport() } : {})
     };
   }
   async call(body) {
@@ -102,6 +109,8 @@ class Licence {
   }
 
   async refresh() {
+    // v49.1, WORKERS > 1: only the main process talks to GHUM; the web processes read what it saved
+    if (this.passive) { this.reloadFromDb(); return !!this.last; }
     if (!this.registered()) { this.lastError = 'Not registered with GHUM yet.'; return false; }
     if (this.inflight) return this.inflight;
     this.inflight = (async () => {

@@ -8,12 +8,17 @@
    so callers can't change what is cached. */
 const clone = v => v === undefined || v === null ? v : JSON.parse(JSON.stringify(v));
 
+/* v48: records that decide security (institutions, servers, packages, registration codes, teacher lists, admins,
+   their sessions and roles) are never served from this cache: another instance may have just reset a server,
+   revoked a package or removed an admin, and that must apply at once everywhere. */
+const FRESH = new Set(['cpInstitutions', 'cpServers', 'cpPackages', 'cpRegCodes', 'cpAllowlists', 'cpAdmins', 'cpAdminSessions', 'cpRoles', 'cpNonces', 'cpOps']);
 function cachedStore(inner, ttl = 8000) {
   if (inner && inner.__cached) return inner;
   const m = new Map();
   const k = (op, c, ...a) => op + '\u0001' + c + '\u0001' + a.map(String).join('\u0001');
   const forget = c => { for (const key of m.keys()) if (key.split('\u0001')[1] === c) m.delete(key); };
   const memo = (key, fn) => {
+    if (FRESH.has(key.split('\u0001')[1])) return Promise.resolve().then(fn).then(clone);
     const e = m.get(key);
     if (e && Date.now() - e.t < ttl) return e.p.then(clone);
     const p = Promise.resolve().then(fn);
@@ -62,4 +67,4 @@ function cachedPlatform(inner, ttl = 15000) {
     }
   });
 }
-module.exports = { cachedStore, cachedPlatform };
+module.exports = { cachedStore, cachedPlatform, FRESH };

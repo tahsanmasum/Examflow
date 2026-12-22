@@ -27,7 +27,8 @@ ask() { local q="$1" d="${2:-}" a; if [ -t 0 ] && [ "$YES" = 0 ]; then read -r -
 setkey() { local k="$1" v="$2" f="$3"
   if grep -qE "^#?\s*$k=" "$f"; then awk -v k="$k" -v v="$v" 'BEGIN{d=0} { if (!d && $0 ~ "^#?[[:space:]]*" k "=") { print k "=" v; d=1 } else print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; else echo "$k=$v" >> "$f"; fi; }
 prev_env() { # newest .env in a sibling ExamFlow package folder (an earlier version unzipped next to this one)
-  local f best="" bt=0 t; for f in "$(dirname "$PKG")"/*/.env; do [ -f "$f" ] && [ "$f" != "$PKG/.env" ] && [ -f "$(dirname "$f")/manifest.json" ] || continue
+  # v48: only real files in real folders, owned by root (never a link someone else could point at another file)
+  local f best="" bt=0 t; for f in "$(dirname "$PKG")"/*/.env; do [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "$(dirname "$f")" ] && [ "$f" != "$PKG/.env" ] && [ -f "$(dirname "$f")/manifest.json" ] && [ "$(stat -c %u "$f" 2>/dev/null || stat -f %u "$f")" = 0 ] || continue
     t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"); [ "$t" -gt "$bt" ] && { bt=$t; best=$f; }; done; echo "$best"; }
 has_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null; }
 

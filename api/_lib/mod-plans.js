@@ -145,7 +145,7 @@ const methods = {
     }
     const overrides = { ...(inst.featureOverrides || {}) }; const before = overrides[f.key] || null;
     if (ov) overrides[f.key] = ov; else delete overrides[f.key];
-    await this.store.set(C.inst, inst.id, { ...inst, featureOverrides: overrides, updatedAt: this.now() });
+    await this.cp.patchInst(inst.id, cur => { const o = { ...(cur.featureOverrides || {}) }; if (ov) o[f.key] = ov; else delete o[f.key]; return { ...cur, featureOverrides: o, updatedAt: this.now() }; });
     await this.audit(admin, 'plans.override', { type: 'institution', id: inst.id, inst: inst.id }, 'ok', { feature: f.key, before, after: ov, reason });
     await this.markSyncPending(inst.id);
     return { overrides, sync: await this.syncState(inst.id) };

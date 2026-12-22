@@ -4,7 +4,7 @@
 
 <p>
 <a href="https://examflow-tahcreations.vercel.app"><img alt="Live site" src="https://img.shields.io/badge/live-examflow--tahcreations.vercel.app-c8401a?style=flat-square"></a>
-<img alt="Version v46" src="https://img.shields.io/badge/version-v46-0f0e0d?style=flat-square">
+<img alt="Version v49" src="https://img.shields.io/badge/version-v49-0f0e0d?style=flat-square">
 <a href="docs/institutions.md"><img alt="New: institutions" src="https://img.shields.io/badge/new-institutions-c8401a?style=flat-square"></a>
 <a href="docs/paper-reader.md"><img alt="New: paper reader" src="https://img.shields.io/badge/new-paper%20reader-c8401a?style=flat-square"></a>
 <a href="#camera-monitoring"><img alt="Camera monitoring" src="https://img.shields.io/badge/camera-monitoring-c8401a?style=flat-square"></a>
@@ -479,20 +479,18 @@ firebase deploy --only firestore:rules,database
 ## Security
 
 > [!NOTE]
-> **Students never sign in.** Single-exam reads and the `sessions` collection stay open so signed-out browsers can take, resume and review exams. Listing exams is limited to each exam's owner and the admin.
+> **Students never sign in.** Since v48 each student's browser reads and writes only its own attempt, by an unguessable ID. Nobody can list attempts except the exam's teacher and the admin. Switching device, reviewing a graded script and the "already used" check on class lists go through `/api/attempt` on the server, which limits repeated password guesses.
 
 > [!IMPORTANT]
-> **Scores are calculated in the student's browser,** and the exam, answer key included, reaches that browser. There is no server to hide it behind, so a technically skilled student could tamper with their own attempt before submitting. Keep that in mind for high-stakes exams.
+> **The answer key never reaches a student's browser (v48).** Keys are kept in `examKeys`, readable only by the exam's teacher and the admin. Multiple-choice answers are marked on the server when an attempt is submitted; a score written by a student's browser is ignored. One-time passwords are stored only as salted hashes.
 
 - **Submitted attempts are locked.** Only the teacher who owns the exam, or the admin, can change an attempt after it's submitted. Any other account, and any signed-out browser, is refused.
-- **Teachers only touch their own data.** They can read, edit and delete their own exams, and can't hand an exam over to another account.
+- **Teachers only touch their own data.** They can read, edit and delete their own exams and attempts, and can't hand an exam over to another account.
 - **Student-supplied text is always shown as text.** Names, scores, violation labels, snapshots and photo data can't inject markup or scripts into the monitor, the violations window, the grading screen or the Admin Monitor.
 - **The read-only teacher view is enforced in the app,** not in the rules; the rules keep the admin's delete powers.
 - **Realtime Database is fully locked,** since nothing uses it.
-- **Camera video stays on the student's device.** Frames are analysed in the browser and thrown away; only alerts and up to 12 small snapshots per attempt are saved.
-
-> [!WARNING]
-> **Camera snapshots are as readable as the rest of an attempt.** `sessions` is open to read (students need that to resume and review), so anyone who queries Firestore directly could read the small snapshots too. Students are told on the rules page; turn camera monitoring on only when you need it.
+- **Camera video stays on the student's device.** Frames are analysed in the browser and thrown away; only alerts and up to 12 small snapshots per attempt are saved, readable only through that attempt's own ID, its teacher and the admin.
+- **Codes come from the browser's cryptographic generator** (exam codes, switch codes, attempt IDs). See `docs/SECURITY-v48.md` for the v48 and v49.2 security fixes, and `docs/SCALE-v49.md` for v49 (reliable saving, live messages, waiting room, fast paper loading, integrity report).
 
 > [!TIP]
 > **Admin rights come from one email,** set in `adminEmails()` and `ADMIN_EMAILS`. Keep that account's sign-in secure.

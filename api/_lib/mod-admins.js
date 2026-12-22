@@ -68,8 +68,11 @@ const methods = {
     await this.checkGrant(admin, prev.role);
     await this.store.set(K.admins, email, { ...prev, status: 'removed', removedAt: this.now(), removedBy: admin.email, reason: String(b.reason || '').slice(0, 300) });
     for (const s of await this.store.where(K.sessions, 'email', email)) if (!s.revokedAt) await this.store.set(K.sessions, s.id, { ...s, revokedAt: this.now(), revokedBy: admin.email });
-    await this.audit(admin, 'admins.remove', { type: 'admin', id: email }, 'ok', { role: prev.role, reason: b.reason || null });
-    return { ok: true };
+    // v48: also end their Firebase sign-in, so an open tab can't keep using the Admin Monitor.
+    let tokens = 'revoked';
+    try { const uid = prev.uid || (await this.platform.getUserByEmail(email) || {}).uid; if (uid) await this.platform.revokeTokens(uid); else tokens = 'no account'; } catch (e) { tokens = 'failed: ' + e.message; }
+    await this.audit(admin, 'admins.remove', { type: 'admin', id: email }, 'ok', { role: prev.role, reason: b.reason || null, tokens });
+    return { ok: true, tokens };
   },
   async x_roles_save(admin, b) {
     if (b.confirm !== true) bad('Confirm first.', 400, 'confirm');
