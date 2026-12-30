@@ -4,10 +4,12 @@ const { CPError } = require('./cp');
 
 async function readJson(req, max = 2_500_000) {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;   // Vercel already parsed it
-  if (typeof req.body === 'string') { try { return JSON.parse(req.body); } catch (e) { throw new CPError('Invalid JSON.'); } }
+  if (typeof req.body === 'string') { let v; try { v = JSON.parse(req.body); } catch (e) { throw new CPError('Invalid JSON.'); } return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
   const chunks = []; let n = 0;
   for await (const c of req) { n += c.length; if (n > max) throw new CPError('Request too large.', 413); chunks.push(c); }
-  try { return n ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch (e) { throw new CPError('Invalid JSON.'); }
+  let v; try { v = n ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch (e) { throw new CPError('Invalid JSON.'); }
+  // a body of null, a number or a list is not a request: treat it as an empty one (the handlers then answer 400/404)
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 }
 function sendJson(res, status, obj) {
   res.statusCode = status;

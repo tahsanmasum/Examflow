@@ -177,7 +177,9 @@ const ACTIONS = { submit, resume, review, usedRolls, roll, claim, time, paper };
 /** Runs one request. Returns { status, body }. */
 async function handle(adapter, body, ctx = {}) {
   try {
-    const fn = ACTIONS[String(body && body.action || '')];
+    const name = String(body && body.action || '');
+    // own names only: "__proto__", "constructor" or "toString" must not reach Object's built-ins
+    const fn = Object.prototype.hasOwnProperty.call(ACTIONS, name) ? ACTIONS[name] : null;
     if (!fn) fail('Unknown action.', 404, 'unknown_action');
     const out = await fn(adapter, body || {}, { ip: ctx.ip || '?', uid: ctx.uid || null });
     return { status: 200, body: { ok: true, ...out } };

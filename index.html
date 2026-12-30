@@ -6890,10 +6890,14 @@ function uploadShots() {
       const id = S.sessId + '_' + x.t; shotsSent.add(id);
       try {
         db.collection('camShots').doc(id).set({ sid: S.sessId, examToken: s.token, teacherUid: tUid, t: x.t, l: String(x.l || '').slice(0, 80), s: x.s || 'medium', img: x.img })
+          .then(() => { shotFails = 0; })
           .catch(e => { shotsSent.delete(id);
-            // the v49 rules may not be published yet: after a few refusals keep them on the attempt, as before
-            if (/permission|insufficient|403|Unknown collection/i.test(e.message || '') && ++shotFails >= 3) { shotsInline = true; uploadShots(); }
-            else if (!shotRetry) shotRetry = setTimeout(() => { shotRetry = 0; uploadShots(); }, 8000); });
+            // v49.6: only an institution server older than 1.4 lacks the snapshot list: there, keep them on the attempt as before.
+            // Anywhere else a refusal is usually passing (the attempt record is still being saved at the start), and the
+            // database never accepts pictures on the attempt itself, so try again later instead of giving up on all of them.
+            if (/Unknown collection/i.test(e.message || '')) { shotsInline = true; uploadShots(); return; }
+            if (++shotFails > 12) return;   // e.g. after submitting: no more snapshots are accepted
+            if (!shotRetry) shotRetry = setTimeout(() => { shotRetry = 0; uploadShots(); }, Math.min(60000, 4000 * shotFails)); });
       } catch (e) { console.warn('camera shot', e.message); }
     });
     return;
@@ -7514,7 +7518,8 @@ function loadExtShots(s) {
   // fetched when the window opens, and again if it was last fetched more than 15 s ago (new snapshots during the exam)
   if (!s || !s.id || extLoading.has(s.id) || !hasDb() || (extShots.has(s.id) && Date.now() - (extAt.get(s.id) || 0) < 15000)) return;
   extAt.set(s.id, Date.now());
-  const uid = typeof auth !== 'undefined' && auth.currentUser && auth.currentUser.uid; if (!uid) return;
+  // the attempt's teacher: in the Admin Monitor's read-only "view as teacher", that is the viewed teacher, not the admin
+  const uid = (typeof _viewAs !== 'undefined' && _viewAs && _viewAs.uid) || (typeof auth !== 'undefined' && auth.currentUser && auth.currentUser.uid); if (!uid) return;
   extLoading.add(s.id);
   db.collection('camShots').where('teacherUid', '==', uid).where('sid', '==', s.id).get()
     .then(q => { extShots.set(s.id, q.docs.map(d => d.data()).filter(x => x && x.img).map(x => ({ t: x.t, l: x.l, s: x.s, img: x.img }))); })
@@ -7552,7 +7557,7 @@ function renderViolModal() {
   const nCam = items.filter(i => i.cam && !i.note).length, nBr = items.filter(i => !i.cam).length, nNote = items.filter(i => i.note).length;
   const initials = String(s.name || 'S').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
   const status = s.submitted ? 'Submitted' : 'In progress';
-  const camSt = s.camStatus && s.camStatus.state ? ({ on: 'camera on', off: 'camera off', denied: 'blocked camera access', unavailable: 'no camera' }[s.camStatus.state] || '') : '';
+  const camSt = s.camStatus && s.camStatus.state ? ((s.submitted ? { on: 'camera was on', off: 'camera was off', denied: 'blocked camera access', unavailable: 'no camera' } : { on: 'camera on', off: 'camera off', denied: 'blocked camera access', unavailable: 'no camera' })[s.camStatus.state] || '') : '';
   $id('efv-h').innerHTML = `<div class="efv-head"><div class="efv-av" aria-hidden="true">${escH(initials)}</div><div style="min-width:0">` +
     `<h3 id="efv-name">${escH(s.name || 'Student')}</h3><p>${escH([s.studentId, status, camSt].filter(Boolean).join(' \u00B7 '))}</p></div>` +
     `<button class="efv-x" type="button" aria-label="Close">\u2715</button></div>` +

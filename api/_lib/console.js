@@ -77,7 +77,7 @@ class AdminConsole {
   /* ───────── dispatch ───────── */
   async act(admin, body) {
     const action = String(body && body.action || '');
-    const spec = ACTION_PERMS[action];
+    const spec = Object.prototype.hasOwnProperty.call(ACTION_PERMS, action) ? ACTION_PERMS[action] : null;   // own names only (not __proto__)
     if (!spec) bad('Unknown action: ' + action, 404, 'unknown_action');
     if (spec.perm && !this.can(admin, spec.perm)) {
       await this.securityEvent('permission.denied', { email: admin.email, action, perm: spec.perm, ip: admin.ip });

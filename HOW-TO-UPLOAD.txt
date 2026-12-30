@@ -1,0 +1,29 @@
+ExamFlow v49.6 — bug fixes (includes v49.5 security against bots, floods and abuse)
+(also includes v49.4 scale, v49.3 design + GHUM logo, v49.2, v49.1, v49 and v48)
+
+This folder works whether or not you uploaded v49.5: it has every file that changed since the live v47.
+Do this OUTSIDE exam times. Order matters: files first, then the rules.
+
+1. CHECK VERCEL
+   Vercel → your project → Settings → Environment Variables:
+   FIREBASE_SERVICE_ACCOUNT must be there (it already is if the Admin Monitor works).
+
+2. UPLOAD THE FILES
+   On your Mac press Cmd+Shift+. in Finder so hidden files (.dockerignore, .env.example) show.
+   github.com → your Examflow repo → Add file → Upload files →
+   drag EVERYTHING inside this folder (index.html, firestore.rules, vercel.json, api, docs, tools, …) except this text file → Commit changes.
+   Vercel deploys by itself (about a minute).
+
+3. FIRESTORE RULES: nothing to do if you published them for v49.5 (v49.6 did not change them).
+   Only if you skipped v49.5: Firebase Console → Firestore Database → Rules → paste firestore.rules → Publish.
+
+4. CHECK IT
+   a. https://examflow-tahcreations.vercel.app/api/health shows "version":"49.6.0".
+   b. Admin Monitor → Security: the review lists "Firestore rules include the v49.5 limits" ✓ and a "Blocked traffic" panel.
+   c. Take a short test exam as a student on your phone and submit it.
+   d. Admin Monitor → Users → that teacher → Teacher dashboard → Monitor → a student with camera warnings:
+      the snapshots now show there too.
+
+Institutions: new package from the Admin Monitor (server 1.4.6); their IT installs it like any update (UPGRADE.md).
+
+What changed: CHANGELOG.md, docs/SECURITY-v48.md (v48, v49.2, v49.5), docs/SCALE-v49.md, docs/DESIGN-v49.3.md

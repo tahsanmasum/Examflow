@@ -41,7 +41,8 @@ function readBody(req, max) {
   return new Promise((resolve, reject) => {
     let n = 0; const chunks = [];
     req.on('data', c => { n += c.length; if (n > max) { reject(new Denied('Request too large.', 413, 'too_large')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(n ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { reject(new Denied('Invalid JSON.', 400, 'bad_json')); } });
+    req.on('end', () => { let v; try { v = n ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch (e) { return reject(new Denied('Invalid JSON.', 400, 'bad_json')); }
+      resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); });   // null, a number or a list is not a request
     req.on('error', reject);
   });
 }
@@ -179,7 +180,9 @@ function createApp({ config, pkg, db, fetchImpl }) {
 
   async function dbOp(req, b) {
     const u = userOf(req); const c = rules.ctx(u);
-    const col = String(b.col || ''), id = b.id === undefined ? undefined : String(b.id);
+    const col = String(b.col || ''), id = b.id === undefined || b.id === null ? undefined : String(b.id);
+    // v49.6: one record's operations need its name (a missing one used to fail deep in the database: "server error")
+    if (['get', 'set', 'update', 'delete'].includes(b.op) && (!id || id.length > 300)) throw new Denied('A record name (id) is needed.', 400, 'bad_id');
     try {
       switch (b.op) {
         case 'get': { await rules.get(c, col, id); const d = rules.view(c, col, id, db.getDoc(col, id)); return { exists: !!d, data: d }; }

@@ -10,6 +10,13 @@ GHUM sends a **new package version** (for example 1.0.0 → 1.1.0) when:
 
 Nothing updates itself. Your server changes only when you install the new package.
 
+## Server 1.4.6 (ExamFlow v49.6): bug fixes
+
+Install it like any new version (below). Nothing to migrate.
+
+- Malformed requests (a body of null, a list or a number; a database request without a record name; an action named "__proto__") answer "bad request" instead of "server error".
+- Camera snapshots that the server refuses for a moment are retried instead of being lost.
+
 ## Server 1.4.5 (ExamFlow v49.5): security
 
 Install it like any new version (below). Nothing to migrate.
